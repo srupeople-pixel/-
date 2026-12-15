@@ -63,6 +63,19 @@ def build_nodes():
          "strength_model": FLOAT, "strength_clip": FLOAT},
         return_types=("MODEL", "CLIP"),
         outputs=lambda kw: ("MODEL:lora", "CLIP:lora"))
+    mappings["CheckpointLoaderSimple"] = _make_node(
+        "CheckpointLoaderSimple", {"ckpt_name": COMBO},
+        return_types=("MODEL", "CLIP", "VAE"),
+        outputs=lambda kw: ("MODEL:ckpt", "CLIP:ckpt", "VAE:ckpt"))
+    mappings["ImageOnlyCheckpointLoader"] = _make_node(
+        "ImageOnlyCheckpointLoader", {"ckpt_name": COMBO},
+        return_types=("MODEL", "CLIP_VISION", "VAE"),
+        outputs=lambda kw: ("MODEL:svd", "CLIP_VISION:svd", "VAE:svd"))
+    mappings["LoraLoaderModelOnly"] = _make_node(
+        "LoraLoaderModelOnly",
+        {"model": ANY, "lora_name": COMBO, "strength_model": FLOAT},
+        return_types=("MODEL",),
+        outputs=lambda kw: ("MODEL:lora_only",))
     mappings["CLIPTextEncode"] = _make_node(
         "CLIPTextEncode", {"text": ("STRING", {"default": ""}), "clip": ANY},
         return_types=("CONDITIONING",),
@@ -135,6 +148,7 @@ FILES = {
     "vae": ["wan_2.1_vae.safetensors"],
     "loras": ["speedup_lora.safetensors"],
     "clip_vision": ["clip_vision_h.safetensors"],
+    "checkpoints": ["ltx-2.5-merge.safetensors", "svd_xt.safetensors"],
 }
 
 

@@ -28,7 +28,7 @@ ffmpeg가 없어도 `gif` / `webp` / `png_sequence` 는 Pillow로 저장된다.
 
 | 노드 | 하는 일 | 입력 → 출력 |
 |---|---|---|
-| **Image to Video** `YahwaImageToVideo` | 모델을 직접 꽂아 i2v 영상 생성 (올인원) | IMAGE + 모델 → VIDEO, IMAGE, LATENT |
+| **Image to Video** `YahwaImageToVideo` | 모델을 직접 꽂아 i2v 영상 생성 (올인원). 분리형·통합 체크포인트 모두 | IMAGE + 모델 → VIDEO, IMAGE, LATENT |
 | **프롬프트 번역** `YahwaPromptTranslate` | 한글 프롬프트를 영어로 번역 | STRING → STRING |
 | **동영상으로 저장** `YahwaVideoCombine` | 프레임을 mp4/webm/gif/webp/png 시퀀스로 인코딩 | IMAGE (+AUDIO) → 파일 경로, 프레임 수 |
 | **동영상 불러오기** `YahwaLoadVideo` | 동영상을 프레임 배치로 디코딩 | 파일 → IMAGE, 프레임 수, fps |
@@ -41,6 +41,28 @@ ffmpeg가 없어도 `gif` / `webp` / `png_sequence` 는 Pillow로 저장된다.
 화면의 MiniMax 전용 노드처럼 한 노드 안에서 다 끝내되, **특정 모델에 고정되지 않는다.**
 `unet_name` / `clip_name` / `vae_name` / `lora_name` / `clip_vision_name` 드롭다운은
 ComfyUI의 `models/` 폴더를 그대로 읽어 오므로, 넣어 둔 모델이 전부 뜬다.
+
+#### 메인 모델 — 분리형 / 통합 체크포인트 둘 다
+
+`model_source` 로 고른다.
+
+| model_source | 쓰는 로더 | 필요한 것 |
+|---|---|---|
+| `diffusion_model` (기본) | UNETLoader + CLIPLoader + VAELoader | `unet_name`, `clip_name`, `vae_name` |
+| `checkpoint` | CheckpointLoaderSimple | `ckpt_name` 하나면 끝 (MODEL/CLIP/VAE 내장) |
+| `checkpoint_svd` | ImageOnlyCheckpointLoader | `ckpt_name`. SVD 전용, CLIP Vision도 내장 |
+
+Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대로 쓸 수 있다.
+체크포인트에 든 걸 바꿔 끼우고 싶으면:
+
+- `override_vae` — 내장 VAE 대신 `vae_name` 사용
+- `override_clip` — 내장 텍스트 인코더 대신 `clip_name` 사용 (내장 CLIP이 없으면 자동으로 켜진다)
+
+`checkpoint_svd` 는 텍스트 인코더가 아예 없는 SVD 체크포인트용이다. 프롬프트 인코딩을
+건너뛰고 conditioning 을 `SVD_img2vid_Conditioning` 이 만들며, LoRA도 `LoraLoaderModelOnly`
+로 모델에만 걸린다. 다른 i2v 방식을 쓰려면 `override_clip` 을 켜야 한다.
+
+#### 나머지 입력
 
 | 입력 | 설명 |
 |---|---|

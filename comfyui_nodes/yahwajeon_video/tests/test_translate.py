@@ -12,7 +12,7 @@ sys.path.insert(0, HERE)
 
 import fake_comfy  # noqa: E402
 from yahwajeon_video import translate as tr  # noqa: E402
-from yahwajeon_video.nodes_i2v import YahwaImageToVideo  # noqa: E402
+from yahwajeon_video.nodes_i2v import SOURCE_DIFFUSION, YahwaImageToVideo  # noqa: E402
 from yahwajeon_video.nodes_translate import YahwaPromptTranslate  # noqa: E402
 
 # 패치하기 전의 진짜 탐지 로직 (테스트에서 되돌릴 때 쓴다)
@@ -323,7 +323,7 @@ class TestI2VIntegration(TranslateTestCase):
         import numpy as np
 
         args = dict(
-            unet_name="u", weight_dtype="default", clip_name="c", clip_type="wan",
+            model_source=SOURCE_DIFFUSION, unet_name="u", weight_dtype="default", clip_name="c", clip_type="wan",
             vae_name="v", prompt="걷는 고양이", negative_prompt="흐릿함",
             width=64, height=64, duration=1.0, fps=8.0, snap_length_4n1=True,
             noise_seed=0, steps=10, cfg=6.0, sampler_name="euler", scheduler="normal",

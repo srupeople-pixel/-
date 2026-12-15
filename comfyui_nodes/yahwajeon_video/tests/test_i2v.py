@@ -14,7 +14,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, HERE)
 
 import fake_comfy  # noqa: E402
-from yahwajeon_video.nodes_i2v import TEXT_TO_VIDEO, YahwaImageToVideo  # noqa: E402
+from yahwajeon_video.nodes_i2v import (  # noqa: E402
+    SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD, SOURCE_DIFFUSION, TEXT_TO_VIDEO,
+    YahwaImageToVideo,
+)
 
 IMAGE = np.zeros((1, 64, 48, 3), dtype=np.float32)
 LAST = np.ones((1, 64, 48, 3), dtype=np.float32)
@@ -22,7 +25,7 @@ LAST = np.ones((1, 64, 48, 3), dtype=np.float32)
 
 def base_args(**overrides):
     args = dict(
-        unet_name="wan2.1_i2v_14B.safetensors", weight_dtype="default",
+        model_source=SOURCE_DIFFUSION, unet_name="wan2.1_i2v_14B.safetensors", weight_dtype="default",
         clip_name="umt5_xxl.safetensors", clip_type="wan",
         vae_name="wan_2.1_vae.safetensors",
         prompt="고양이가 걷는다", negative_prompt="흐릿함",
@@ -243,6 +246,109 @@ class TestOptionalParts(I2VTestCase):
                       i2v_method_override="CosmosImageToVideoLatent")
         self.assertFalse(fake_comfy.called("WanImageToVideo"))
         self.assertTrue(fake_comfy.called("CosmosImageToVideoLatent"))
+
+
+class TestCheckpointSource(I2VTestCase):
+    def test_checkpoint_list_is_offered(self):
+        optional = YahwaImageToVideo.INPUT_TYPES()["optional"]
+        self.assertEqual(optional["ckpt_name"][0][0], "none")
+        self.assertIn("ltx-2.5-merge.safetensors", optional["ckpt_name"][0])
+
+        required = YahwaImageToVideo.INPUT_TYPES()["required"]
+        self.assertEqual(required["model_source"][0][0], SOURCE_DIFFUSION)
+        self.assertIn(SOURCE_CHECKPOINT, required["model_source"][0])
+
+    def test_checkpoint_supplies_model_clip_vae(self):
+        self.run_node(model_source=SOURCE_CHECKPOINT,
+                      ckpt_name="ltx-2.5-merge.safetensors")
+
+        self.assertEqual(self.only_call("CheckpointLoaderSimple")["ckpt_name"],
+                         "ltx-2.5-merge.safetensors")
+        # 분리형 로더는 하나도 불리면 안 된다
+        self.assertFalse(fake_comfy.called("UNETLoader"))
+        self.assertFalse(fake_comfy.called("CLIPLoader"))
+        self.assertFalse(fake_comfy.called("VAELoader"))
+
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:ckpt")
+        self.assertEqual(self.only_call("VAEDecode")["vae"], "VAE:ckpt")
+        # 체크포인트 내장 CLIP 으로 프롬프트가 인코딩된다
+        self.assertEqual(fake_comfy.calls_of("CLIPTextEncode")[0]["clip"], "CLIP:ckpt")
+
+    def test_checkpoint_without_name_is_explained(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model_source=SOURCE_CHECKPOINT, ckpt_name="none")
+        self.assertIn("ckpt_name", str(ctx.exception))
+
+    def test_override_vae_uses_dropdown(self):
+        self.run_node(model_source=SOURCE_CHECKPOINT,
+                      ckpt_name="ltx-2.5-merge.safetensors", override_vae=True)
+        self.assertTrue(fake_comfy.called("VAELoader"))
+        self.assertEqual(self.only_call("VAEDecode")["vae"], "VAELoader:VAE")
+
+    def test_override_clip_uses_dropdown(self):
+        self.run_node(model_source=SOURCE_CHECKPOINT,
+                      ckpt_name="ltx-2.5-merge.safetensors", override_clip=True)
+        self.assertTrue(fake_comfy.called("CLIPLoader"))
+        self.assertEqual(fake_comfy.calls_of("CLIPTextEncode")[0]["clip"], "CLIPLoader:CLIP")
+
+    def test_lora_still_applies_on_checkpoint(self):
+        self.run_node(model_source=SOURCE_CHECKPOINT,
+                      ckpt_name="ltx-2.5-merge.safetensors",
+                      lora_name="speedup_lora.safetensors", lora_strength=0.7)
+        self.assertEqual(self.only_call("LoraLoader")["model"], "MODEL:ckpt")
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:lora")
+
+
+class TestSvdCheckpoint(I2VTestCase):
+    def svd(self, **overrides):
+        return self.run_node(model_source=SOURCE_CHECKPOINT_SVD,
+                             ckpt_name="svd_xt.safetensors",
+                             clip_vision_name="none", **overrides)
+
+    def test_svd_checkpoint_drives_svd_node(self):
+        self.svd()
+        self.only_call("ImageOnlyCheckpointLoader")
+        # 텍스트 인코더가 없으니 프롬프트 인코딩을 시도하지 않는다
+        self.assertFalse(fake_comfy.called("CLIPTextEncode"))
+        self.assertFalse(fake_comfy.called("CLIPLoader"))
+
+        call = self.only_call("SVD_img2vid_Conditioning")
+        self.assertEqual(call["clip_vision"], "CLIP_VISION:svd")  # 체크포인트 내장
+        self.assertIs(call["init_image"], IMAGE)
+
+        sampler = self.only_call("KSampler")
+        self.assertEqual(sampler["model"], "MODEL:svd")
+        self.assertEqual(sampler["positive"], "COND:svd_pos")
+        self.assertEqual(sampler["negative"], "COND:svd_neg")
+
+    def test_auto_picks_svd_even_with_wan_clip_type(self):
+        self.svd(clip_type="wan")
+        self.assertTrue(fake_comfy.called("SVD_img2vid_Conditioning"))
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+    def test_lora_falls_back_to_model_only(self):
+        self.svd(lora_name="speedup_lora.safetensors", lora_strength=0.5)
+        self.assertFalse(fake_comfy.called("LoraLoader"))
+        call = self.only_call("LoraLoaderModelOnly")
+        self.assertEqual(call["strength_model"], 0.5)
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:lora_only")
+
+    def test_method_without_conditioning_is_explained(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.svd(i2v_method="CosmosImageToVideoLatent")
+        message = str(ctx.exception)
+        self.assertIn("텍스트 인코더", message)
+        self.assertIn("override_clip", message)
+
+    def test_text_to_video_without_encoder_is_explained(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.svd(first_frame=None, width=256, height=256)
+        self.assertIn("override_clip", str(ctx.exception))
+
+    def test_override_clip_rescues_other_methods(self):
+        self.svd(i2v_method="CosmosImageToVideoLatent", override_clip=True)
+        self.assertTrue(fake_comfy.called("CLIPLoader"))
+        self.assertEqual(self.only_call("KSampler")["positive"], "COND:고양이가 걷는다")
 
 
 class TestErrors(I2VTestCase):
