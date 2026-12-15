@@ -6,6 +6,7 @@ WAN, LTXV, HunyuanVideo, SVD, Cosmos ... 무엇이든 같은 노드로 돌린다
 """
 
 from . import builtin, compat
+from . import translate as translate_mod
 
 CATEGORY = "야화전/동영상"
 
@@ -102,6 +103,13 @@ class YahwaImageToVideo:
                 "lora_strength": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01}),
                 "i2v_method_override": ("STRING", {"default": "",
                                                    "tooltip": "목록에 없는 커스텀 i2v 노드 이름을 직접 입력"}),
+                "translate_prompt": (["off"] + [n for n in translate_mod.provider_names()
+                                                if n != translate_mod.NONE],
+                                     {"default": "off",
+                                      "tooltip": "한글 프롬프트를 영어로 번역한 뒤 인코딩. "
+                                                 "영어로만 쓴 프롬프트는 그대로 둔다"}),
+                "translate_glossary": ("STRING", {"multiline": True, "default": "",
+                                                  "tooltip": "한 줄에 하나씩 '한글=english'"}),
             },
         }
 
@@ -225,7 +233,11 @@ class YahwaImageToVideo:
                  denoise, i2v_method,
                  first_frame=None, last_frame=None, clip_name2=NONE,
                  clip_vision_name=NONE, lora_name=NONE, lora_strength=1.0,
-                 i2v_method_override=""):
+                 i2v_method_override="", translate_prompt="off", translate_glossary=""):
+
+        prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
+        negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
+                                                translate_glossary)
 
         width, height = self._resolve_size(width, height, first_frame)
         length = self._resolve_length(duration, fps, snap_length_4n1)
@@ -281,6 +293,14 @@ class YahwaImageToVideo:
         frames = out[0]
 
         return (compat.make_video(frames, fps), frames, sampled)
+
+    @staticmethod
+    def _maybe_translate(text, provider, glossary):
+        """한글 프롬프트를 영어로. off 이거나 한글이 없으면 원문 그대로."""
+        if provider == "off" or not translate_mod.contains_hangul(text):
+            return text
+        return translate_mod.translate(text, provider=provider, source="ko", target="en",
+                                       glossary=glossary, only_if_hangul=True)
 
     @staticmethod
     def _resolve_size(width, height, first_frame):

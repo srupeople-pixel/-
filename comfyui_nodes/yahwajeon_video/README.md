@@ -29,6 +29,7 @@ ffmpeg가 없어도 `gif` / `webp` / `png_sequence` 는 Pillow로 저장된다.
 | 노드 | 하는 일 | 입력 → 출력 |
 |---|---|---|
 | **Image to Video** `YahwaImageToVideo` | 모델을 직접 꽂아 i2v 영상 생성 (올인원) | IMAGE + 모델 → VIDEO, IMAGE, LATENT |
+| **프롬프트 번역** `YahwaPromptTranslate` | 한글 프롬프트를 영어로 번역 | STRING → STRING |
 | **동영상으로 저장** `YahwaVideoCombine` | 프레임을 mp4/webm/gif/webp/png 시퀀스로 인코딩 | IMAGE (+AUDIO) → 파일 경로, 프레임 수 |
 | **동영상 불러오기** `YahwaLoadVideo` | 동영상을 프레임 배치로 디코딩 | 파일 → IMAGE, 프레임 수, fps |
 | **이미지 → 팬/줌 영상** `YahwaKenBurns` | 정지 이미지 한 장에서 켄번즈 영상 생성 | IMAGE → IMAGE 배치 |
@@ -72,6 +73,45 @@ ComfyUI의 `models/` 폴더를 그대로 읽어 오므로, 넣어 둔 모델이 
 
 오디오 VAE는 넣지 않았다. 오디오 트랙 연결 방식이 모델마다 완전히 달라
 일반화가 불가능해서, 오디오는 **동영상으로 저장** 노드의 `audio` 입력으로 합치는 쪽이 낫다.
+
+### 한글 프롬프트
+
+영상 모델의 텍스트 인코더는 대부분 영어로 학습돼 있다.
+한글을 그대로 넣으면 무시되거나 엉뚱하게 해석되므로, **인코딩 직전에 영어로 번역**하는 게 확실하다.
+(WAN의 UMT5처럼 다국어 인코더는 한글을 어느 정도 알아듣기도 하지만, 영어보다 결과가 불안정하다.)
+
+**Image to Video** 노드의 `translate_prompt` 를 `off` 외의 값으로 두면 프롬프트와
+네거티브를 번역한 뒤 인코딩한다. 따로 쓰고 싶으면 **프롬프트 번역** 노드를 CLIPTextEncode 앞에 끼우면 된다.
+**영어로만 쓴 프롬프트는 번역기를 거치지 않고 그대로 통과**하므로 켜 두고 섞어 써도 된다.
+
+| 백엔드 | 준비물 | 비고 |
+|---|---|---|
+| `argos` | `pip install argostranslate` + 언어팩 | 완전 오프라인, 키 불필요, GPU 불필요 |
+| `transformers` | `pip install transformers sentencepiece` | 오프라인. opus-mt 모델 자동 다운로드 |
+| `ollama` | Ollama 실행 중 | 로컬 LLM. 문맥을 살려 번역 품질이 가장 자연스럽다 |
+| `deepl` | 환경변수 `DEEPL_API_KEY` | 무료 키(`:fx`)면 free 엔드포인트 자동 선택 |
+| `papago` | 환경변수 `PAPAGO_CLIENT_ID`, `PAPAGO_CLIENT_SECRET` | 네이버 파파고 |
+| `auto` | — | 위 순서대로 **실제로 쓸 수 있는** 것을 고름 |
+
+**API 키는 환경변수로만 읽는다.** 노드 입력으로 받으면 워크플로 JSON에 키가 그대로 저장돼
+공유할 때 새어 나가기 때문이다. `auto`는 Ollama가 정말 떠 있는지 짧게 확인한 뒤 고른다.
+
+환경변수 몇 가지 더: `YAHWA_TRANSLATE_MODEL`(opus-mt 모델명),
+`OLLAMA_HOST`(기본 `http://127.0.0.1:11434`), `YAHWA_OLLAMA_MODEL`(기본 `qwen2.5:7b`).
+
+#### 용어집
+
+고유명사가 번역되며 뭉개지는 걸 막는다. 한 줄에 하나씩 `한글=english`:
+
+```
+야화전=Yahwajeon
+구미호=nine-tailed fox
+도깨비=Dokkaebi
+```
+
+용어는 번역기에 보내기 전에 자리표시자로 바뀌었다가 번역 후 영어 값으로 복원된다.
+기계번역이 자리표시자의 대소문자를 바꾸거나 공백을 끼워 넣어도 복원된다.
+번역 결과는 캐시되므로 같은 프롬프트로 여러 번 돌려도 API를 다시 부르지 않는다.
 
 ### 동영상으로 저장 — 주요 옵션
 
@@ -135,6 +175,8 @@ yahwajeon_video/
 ├── compat.py          torch 텐서 ↔ numpy, 저장 경로, VIDEO 타입
 ├── builtin.py         빌트인 노드 탐색 + 인자 자동 매칭 (모델 비종속의 핵심)
 ├── nodes_i2v.py       Image to Video 올인원 노드
+├── translate.py       프롬프트 번역 백엔드 (argos/transformers/ollama/deepl/papago)
+├── nodes_translate.py 프롬프트 번역 노드
 ├── imageops.py        켄번즈 / 보간 / 핑퐁 / 시트 분할 (numpy)
 ├── encode.py          프레임 → 동영상 파일
 ├── decode.py          동영상 파일 → 프레임

@@ -9,10 +9,12 @@ from .nodes_frames import (
     YahwaSpriteSheetToFrames,
 )
 from .nodes_i2v import YahwaImageToVideo
+from .nodes_translate import YahwaPromptTranslate
 from .nodes_video import YahwaLoadVideo, YahwaVideoCombine
 
 NODE_CLASS_MAPPINGS = {
     "YahwaImageToVideo": YahwaImageToVideo,
+    "YahwaPromptTranslate": YahwaPromptTranslate,
     "YahwaVideoCombine": YahwaVideoCombine,
     "YahwaLoadVideo": YahwaLoadVideo,
     "YahwaKenBurns": YahwaKenBurns,
@@ -22,6 +24,7 @@ NODE_CLASS_MAPPINGS = {
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "YahwaImageToVideo": "Image to Video (모델 직접 지정)",
+    "YahwaPromptTranslate": "프롬프트 번역 (한글 → 영어)",
     "YahwaVideoCombine": "동영상으로 저장 (Video Combine)",
     "YahwaLoadVideo": "동영상 불러오기 (Load Video)",
     "YahwaKenBurns": "이미지 → 팬/줌 영상 (Ken Burns)",
