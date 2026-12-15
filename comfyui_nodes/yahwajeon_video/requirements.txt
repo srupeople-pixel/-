@@ -1,0 +1,4 @@
+# numpy / Pillow 는 ComfyUI 에 이미 들어 있어 따로 설치할 필요가 없다.
+# 동영상 인코딩/디코딩에는 시스템 ffmpeg 를 쓴다.
+# 시스템에 ffmpeg 를 깔 수 없을 때만 아래를 설치하면 번들 ffmpeg 를 자동으로 찾는다.
+imageio-ffmpeg>=0.4.9
