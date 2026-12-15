@@ -60,6 +60,32 @@ CHECKPOINT_LOADERS = {
 }
 
 
+# 모델 폴더가 비었을 때 드롭다운에 넣는 자리표시자.
+# 이게 실제 파일명으로 ComfyUI 에 넘어가면 엉뚱한 FileNotFoundError 가 나므로,
+# 로더를 부르기 전에 걸러서 "무엇을 어디에 넣어야 하는지" 알려 준다.
+EMPTY_MARK = "⚠ "
+
+
+def _empty_marker(folder):
+    return "%s%s 폴더가 비어 있습니다" % (EMPTY_MARK, folder)
+
+
+def _is_empty_marker(value):
+    return isinstance(value, str) and value.startswith(EMPTY_MARK)
+
+
+def _require_model(value, input_name, folder, what):
+    """자리표시자가 그대로 넘어왔으면 실행 전에 알아듣게 막는다."""
+    if _is_empty_marker(value) or not value or value == NONE:
+        raise RuntimeError(
+            "%s 이(가) 선택되지 않았습니다. models/%s 폴더에 %s 을(를) 넣고 "
+            "ComfyUI 를 재시작한 뒤 %s 에서 고르세요.\n"
+            "(통합 체크포인트 한 장으로 쓰시려면 model_source 를 "
+            "'%s' 로 바꾸고 ckpt_name 을 고르세요.)"
+            % (input_name, folder, what, input_name, SOURCE_CHECKPOINT))
+    return value
+
+
 def _combo(values, fallback):
     """드롭다운 목록. 비어 있으면 안내 문구 하나라도 띄워 노드가 깨지지 않게."""
     return list(values) if values else [fallback]
@@ -70,9 +96,11 @@ class YahwaImageToVideo:
 
     @classmethod
     def INPUT_TYPES(cls):
-        unets = _combo(builtin.model_list("diffusion_models", "unet"), "(diffusion_models 폴더 비어 있음)")
-        clips = _combo(builtin.model_list("text_encoders", "clip"), "(text_encoders 폴더 비어 있음)")
-        vaes = _combo(builtin.model_list("vae"), "(vae 폴더 비어 있음)")
+        unets = _combo(builtin.model_list("diffusion_models", "unet"),
+                       _empty_marker("diffusion_models"))
+        clips = _combo(builtin.model_list("text_encoders", "clip"),
+                       _empty_marker("text_encoders"))
+        vaes = _combo(builtin.model_list("vae"), _empty_marker("vae"))
         loras = [NONE] + builtin.model_list("loras")
         clip_visions = [NONE] + builtin.model_list("clip_vision")
         methods = [AUTO] + builtin.available(KNOWN_I2V) + [TEXT_TO_VIDEO]
@@ -141,6 +169,7 @@ class YahwaImageToVideo:
     # ---- 내부 단계 -------------------------------------------------------
 
     def _load_text_encoder(self, clip_name, clip_name2, clip_type):
+        _require_model(clip_name, "clip_name", "text_encoders", "텍스트 인코더")
         if clip_name2 and clip_name2 != NONE and builtin.get_node("DualCLIPLoader") is not None:
             _, out = builtin.call_node(
                 "DualCLIPLoader",
@@ -154,6 +183,7 @@ class YahwaImageToVideo:
         return out[0]
 
     def _load_vae(self, vae_name):
+        _require_model(vae_name, "vae_name", "vae", "VAE")
         _, out = builtin.call_node("VAELoader", {"vae_name": vae_name}, "VAE 로드")
         return out[0]
 
@@ -195,6 +225,7 @@ class YahwaImageToVideo:
             return self._load_from_checkpoint(source, ckpt_name, clip_name, clip_name2,
                                               clip_type, vae_name, override_vae, override_clip)
 
+        _require_model(unet_name, "unet_name", "diffusion_models", "확산 모델 본체")
         _, out = builtin.call_node("UNETLoader",
                                    {"unet_name": unet_name, "weight_dtype": weight_dtype},
                                    "확산 모델 로드")

@@ -16,7 +16,7 @@ sys.path.insert(0, HERE)
 import fake_comfy  # noqa: E402
 from yahwajeon_video.nodes_i2v import (  # noqa: E402
     SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD, SOURCE_DIFFUSION, TEXT_TO_VIDEO,
-    YahwaImageToVideo,
+    YahwaImageToVideo, _empty_marker,
 )
 
 IMAGE = np.zeros((1, 64, 48, 3), dtype=np.float32)
@@ -246,6 +246,56 @@ class TestOptionalParts(I2VTestCase):
                       i2v_method_override="CosmosImageToVideoLatent")
         self.assertFalse(fake_comfy.called("WanImageToVideo"))
         self.assertTrue(fake_comfy.called("CosmosImageToVideoLatent"))
+
+
+class TestEmptyFolderGuard(I2VTestCase):
+    """모델 폴더가 비었을 때 자리표시자가 파일명으로 넘어가면 안 된다."""
+
+    def empty_folders(self):
+        import folder_paths
+
+        folder_paths.get_filename_list = lambda key: []
+
+    def test_empty_text_encoder_is_explained_not_passed_through(self):
+        marker = _empty_marker("text_encoders")
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(clip_name=marker)
+        message = str(ctx.exception)
+
+        self.assertIn("clip_name", message)
+        self.assertIn("text_encoders", message)
+        self.assertIn(SOURCE_CHECKPOINT, message)  # 대안도 알려 준다
+        # CLIPLoader 까지 가지 않아야 한다 (ComfyUI 의 FileNotFoundError 방지)
+        self.assertFalse(fake_comfy.called("CLIPLoader"))
+
+    def test_empty_unet_is_explained(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(unet_name=_empty_marker("diffusion_models"))
+        self.assertIn("diffusion_models", str(ctx.exception))
+        self.assertFalse(fake_comfy.called("UNETLoader"))
+
+    def test_empty_vae_is_explained(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(vae_name=_empty_marker("vae"))
+        self.assertIn("vae_name", str(ctx.exception))
+        self.assertFalse(fake_comfy.called("VAELoader"))
+
+    def test_checkpoint_mode_ignores_empty_unet_and_clip(self):
+        # 통합 체크포인트를 쓰면 비어 있는 분리형 칸은 아예 안 본다
+        self.run_node(model_source=SOURCE_CHECKPOINT,
+                      ckpt_name="ltx-2.5-merge.safetensors",
+                      unet_name=_empty_marker("diffusion_models"),
+                      clip_name=_empty_marker("text_encoders"),
+                      vae_name=_empty_marker("vae"))
+        self.assertTrue(fake_comfy.called("CheckpointLoaderSimple"))
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:ckpt")
+
+    def test_markers_appear_in_dropdowns_when_folders_empty(self):
+        self.empty_folders()
+        required = YahwaImageToVideo.INPUT_TYPES()["required"]
+        self.assertEqual(required["unet_name"][0], [_empty_marker("diffusion_models")])
+        self.assertEqual(required["clip_name"][0], [_empty_marker("text_encoders")])
+        self.assertEqual(required["vae_name"][0], [_empty_marker("vae")])
 
 
 class TestCheckpointSource(I2VTestCase):
