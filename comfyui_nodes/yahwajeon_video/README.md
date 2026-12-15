@@ -62,6 +62,19 @@ Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대�
 건너뛰고 conditioning 을 `SVD_img2vid_Conditioning` 이 만들며, LoRA도 `LoraLoaderModelOnly`
 로 모델에만 걸린다. 다른 i2v 방식을 쓰려면 `override_clip` 을 켜야 한다.
 
+#### 외부 로더를 꽂고 싶을 때
+
+`model` / `clip` / `vae` / `clip_vision` **소켓 입력**이 있다. 연결하면 드롭다운보다 우선한다.
+
+```
+[Load Diffusion Model] ─MODEL─▶ model
+[Load CLIP]            ─CLIP──▶ clip      [Image to Video]
+[Load VAE]             ─VAE───▶ vae
+```
+
+일부만 연결해도 된다 — 연결 안 된 것만 드롭다운에서 불러온다.
+전용 로더가 따로 있는 모델이나, 로더 뒤에 패치 노드를 끼워야 하는 경우에 쓴다.
+
 #### 나머지 입력
 
 | 입력 | 설명 |

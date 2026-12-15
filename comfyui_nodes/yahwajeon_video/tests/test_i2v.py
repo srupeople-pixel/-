@@ -298,6 +298,67 @@ class TestEmptyFolderGuard(I2VTestCase):
         self.assertEqual(required["vae_name"][0], [_empty_marker("vae")])
 
 
+class TestSocketInputs(I2VTestCase):
+    """연결된 MODEL/CLIP/VAE 소켓이 드롭다운보다 우선한다."""
+
+    def test_sockets_are_declared(self):
+        optional = YahwaImageToVideo.INPUT_TYPES()["optional"]
+        for name, expected in (("model", "MODEL"), ("clip", "CLIP"),
+                               ("vae", "VAE"), ("clip_vision", "CLIP_VISION")):
+            self.assertEqual(optional[name][0], expected, name)
+
+    def test_connected_vae_skips_loader(self):
+        self.run_node(vae="VAE:external")
+        self.assertFalse(fake_comfy.called("VAELoader"))
+        self.assertEqual(self.only_call("VAEDecode")["vae"], "VAE:external")
+        self.assertEqual(self.only_call("WanImageToVideo")["vae"], "VAE:external")
+
+    def test_connected_model_and_clip_skip_loaders(self):
+        self.run_node(model="MODEL:external", clip="CLIP:external")
+        self.assertFalse(fake_comfy.called("UNETLoader"))
+        self.assertFalse(fake_comfy.called("CLIPLoader"))
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:external")
+        self.assertEqual(fake_comfy.calls_of("CLIPTextEncode")[0]["clip"], "CLIP:external")
+
+    def test_sockets_bypass_empty_folder_guard(self):
+        # 전부 연결했으면 드롭다운이 비어 있어도 실행된다
+        self.run_node(model="MODEL:external", clip="CLIP:external", vae="VAE:external",
+                      unet_name=_empty_marker("diffusion_models"),
+                      clip_name=_empty_marker("text_encoders"),
+                      vae_name=_empty_marker("vae"))
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:external")
+
+    def test_partial_sockets_still_load_the_rest(self):
+        self.run_node(vae="VAE:external")
+        self.assertTrue(fake_comfy.called("UNETLoader"))
+        self.assertTrue(fake_comfy.called("CLIPLoader"))
+
+    def test_connected_clip_vision_wins(self):
+        self.run_node(clip_vision="CLIP_VISION:external",
+                      clip_vision_name="clip_vision_h.safetensors")
+        self.assertFalse(fake_comfy.called("CLIPVisionLoader"))
+        self.assertEqual(self.only_call("CLIPVisionEncode")["clip_vision"],
+                         "CLIP_VISION:external")
+
+    def test_sockets_override_checkpoint(self):
+        self.run_node(model_source=SOURCE_CHECKPOINT, ckpt_name="ltx-2.5-merge.safetensors",
+                      model="MODEL:external", clip="CLIP:external", vae="VAE:external")
+        self.assertFalse(fake_comfy.called("CheckpointLoaderSimple"))
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:external")
+
+    def test_checkpoint_fills_only_the_gaps(self):
+        self.run_node(model_source=SOURCE_CHECKPOINT, ckpt_name="ltx-2.5-merge.safetensors",
+                      vae="VAE:external")
+        self.assertTrue(fake_comfy.called("CheckpointLoaderSimple"))
+        self.assertEqual(self.only_call("VAEDecode")["vae"], "VAE:external")
+        self.assertEqual(self.only_call("KSampler")["model"], "MODEL:ckpt")
+
+    def test_lora_applies_to_connected_model(self):
+        self.run_node(model="MODEL:external", clip="CLIP:external",
+                      lora_name="speedup_lora.safetensors")
+        self.assertEqual(self.only_call("LoraLoader")["model"], "MODEL:external")
+
+
 class TestCheckpointSource(I2VTestCase):
     def test_checkpoint_list_is_offered(self):
         optional = YahwaImageToVideo.INPUT_TYPES()["optional"]

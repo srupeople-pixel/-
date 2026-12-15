@@ -136,6 +136,10 @@ class YahwaImageToVideo:
                                          "tooltip": "auto = clip_type 으로 추정. 직접 고를 수도 있음"}),
             },
             "optional": {
+                "model": ("MODEL", {"tooltip": "연결하면 unet_name/ckpt_name 대신 이걸 쓴다"}),
+                "clip": ("CLIP", {"tooltip": "연결하면 clip_name 대신 이걸 쓴다"}),
+                "vae": ("VAE", {"tooltip": "연결하면 vae_name 대신 이걸 쓴다"}),
+                "clip_vision": ("CLIP_VISION", {"tooltip": "연결하면 clip_vision_name 대신 이걸 쓴다"}),
                 "ckpt_name": (checkpoints, {"tooltip": "model_source 가 checkpoint 일 때 쓰는 통합 모델"}),
                 "override_vae": ("BOOLEAN", {"default": False,
                                              "tooltip": "체크포인트 내장 VAE 대신 위 vae_name 사용"}),
@@ -219,19 +223,36 @@ class YahwaImageToVideo:
         return model, clip, vae, clip_vision
 
     def _load_models(self, source, ckpt_name, unet_name, weight_dtype, clip_name,
-                     clip_name2, clip_type, vae_name, override_vae, override_clip):
-        """(model, clip, vae, clip_vision) 반환. clip 은 SVD 체크포인트에서 None 일 수 있다."""
-        if source != SOURCE_DIFFUSION:
-            return self._load_from_checkpoint(source, ckpt_name, clip_name, clip_name2,
-                                              clip_type, vae_name, override_vae, override_clip)
+                     clip_name2, clip_type, vae_name, override_vae, override_clip,
+                     ext_model=None, ext_clip=None, ext_vae=None):
+        """(model, clip, vae, clip_vision) 반환.
 
-        _require_model(unet_name, "unet_name", "diffusion_models", "확산 모델 본체")
-        _, out = builtin.call_node("UNETLoader",
-                                   {"unet_name": unet_name, "weight_dtype": weight_dtype},
-                                   "확산 모델 로드")
-        model = out[0]
-        clip = self._load_text_encoder(clip_name, clip_name2, clip_type)
-        return model, clip, self._load_vae(vae_name), None
+        우선순위: 연결된 소켓 입력 > 체크포인트 > 드롭다운.
+        clip 은 SVD 체크포인트에서 None 일 수 있다 (텍스트 인코더가 없는 모델).
+        """
+        model, clip, vae = ext_model, ext_clip, ext_vae
+
+        if source != SOURCE_DIFFUSION:
+            clip_satisfied = clip is not None or source == SOURCE_CHECKPOINT_SVD
+            if model is not None and vae is not None and clip_satisfied:
+                return model, clip, vae, None  # 체크포인트를 읽을 이유가 없다
+
+            loaded = self._load_from_checkpoint(source, ckpt_name, clip_name, clip_name2,
+                                                clip_type, vae_name, override_vae, override_clip)
+            ckpt_model, ckpt_clip, ckpt_vae, ckpt_vision = loaded
+            return (model or ckpt_model, clip or ckpt_clip, vae or ckpt_vae, ckpt_vision)
+
+        if model is None:
+            _require_model(unet_name, "unet_name", "diffusion_models", "확산 모델 본체")
+            _, out = builtin.call_node("UNETLoader",
+                                       {"unet_name": unet_name, "weight_dtype": weight_dtype},
+                                       "확산 모델 로드")
+            model = out[0]
+        if clip is None:
+            clip = self._load_text_encoder(clip_name, clip_name2, clip_type)
+        if vae is None:
+            vae = self._load_vae(vae_name)
+        return model, clip, vae, None
 
     def _apply_lora(self, model, clip, lora_name, lora_strength):
         if not lora_name or lora_name == NONE or lora_strength == 0.0:
@@ -346,7 +367,8 @@ class YahwaImageToVideo:
                  first_frame=None, last_frame=None, clip_name2=NONE,
                  clip_vision_name=NONE, lora_name=NONE, lora_strength=1.0,
                  i2v_method_override="", translate_prompt="off", translate_glossary="",
-                 ckpt_name=NONE, override_vae=False, override_clip=False):
+                 ckpt_name=NONE, override_vae=False, override_clip=False,
+                 model=None, clip=None, vae=None, clip_vision=None):
 
         prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
         negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
@@ -357,7 +379,8 @@ class YahwaImageToVideo:
 
         model, clip, vae, ckpt_clip_vision = self._load_models(
             model_source, ckpt_name, unet_name, weight_dtype, clip_name,
-            clip_name2, clip_type, vae_name, override_vae, override_clip)
+            clip_name2, clip_type, vae_name, override_vae, override_clip,
+            ext_model=model, ext_clip=clip, ext_vae=vae)
         model, clip = self._apply_lora(model, clip, lora_name, lora_strength)
 
         # SVD 체크포인트처럼 텍스트 인코더가 없으면 프롬프트를 인코딩할 수 없다.
@@ -369,7 +392,7 @@ class YahwaImageToVideo:
             positive = negative = None
 
         # 체크포인트에 CLIP Vision 이 들어 있으면 그걸 쓰고, 없으면 따로 불러온다
-        clip_vision = ckpt_clip_vision or self._load_clip_vision(clip_vision_name)
+        clip_vision = clip_vision or ckpt_clip_vision or self._load_clip_vision(clip_vision_name)
         clip_vision_output = self._encode_vision(clip_vision, first_frame)
 
         method = self._choose_method(i2v_method, i2v_method_override, clip_type,
