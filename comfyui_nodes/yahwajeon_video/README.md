@@ -28,11 +28,50 @@ ffmpeg가 없어도 `gif` / `webp` / `png_sequence` 는 Pillow로 저장된다.
 
 | 노드 | 하는 일 | 입력 → 출력 |
 |---|---|---|
+| **Image to Video** `YahwaImageToVideo` | 모델을 직접 꽂아 i2v 영상 생성 (올인원) | IMAGE + 모델 → VIDEO, IMAGE, LATENT |
 | **동영상으로 저장** `YahwaVideoCombine` | 프레임을 mp4/webm/gif/webp/png 시퀀스로 인코딩 | IMAGE (+AUDIO) → 파일 경로, 프레임 수 |
 | **동영상 불러오기** `YahwaLoadVideo` | 동영상을 프레임 배치로 디코딩 | 파일 → IMAGE, 프레임 수, fps |
 | **이미지 → 팬/줌 영상** `YahwaKenBurns` | 정지 이미지 한 장에서 켄번즈 영상 생성 | IMAGE → IMAGE 배치 |
 | **프레임 보간** `YahwaFrameInterpolate` | 프레임 사이를 블렌딩해 부드럽게 | IMAGE → IMAGE 배치 |
 | **스프라이트 시트 → 프레임** `YahwaSpriteSheetToFrames` | 시트를 애니메이션 프레임으로 분할 | IMAGE → IMAGE 배치 |
+
+### Image to Video — 모델 직접 지정
+
+화면의 MiniMax 전용 노드처럼 한 노드 안에서 다 끝내되, **특정 모델에 고정되지 않는다.**
+`unet_name` / `clip_name` / `vae_name` / `lora_name` / `clip_vision_name` 드롭다운은
+ComfyUI의 `models/` 폴더를 그대로 읽어 오므로, 넣어 둔 모델이 전부 뜬다.
+
+| 입력 | 설명 |
+|---|---|
+| `unet_name` | `models/diffusion_models` + `models/unet` 전부 |
+| `weight_dtype` | `default` / `fp8_e4m3fn` / `fp8_e4m3fn_fast` / `fp8_e5m2` |
+| `clip_name`, `clip_name2` | 텍스트 인코더. 두 번째를 넣으면 자동으로 DualCLIPLoader 사용 |
+| `clip_type` | 설치된 ComfyUI가 아는 CLIP 타입 전부 (wan, hunyuan_video, ltxv, cosmos, ...) |
+| `vae_name`, `clip_vision_name` | VAE / CLIP Vision (WAN·SVD 계열 i2v에 필요) |
+| `lora_name`, `lora_strength` | 선택. `none`이거나 강도 0이면 건너뜀 |
+| `first_frame`, `last_frame` | 둘 다 선택. 끝 프레임을 주면 first↔last 보간 노드로 자동 전환 |
+| `duration`, `fps`, `snap_length_4n1` | 프레임 수 = duration × fps, 4n+1로 스냅 |
+| `width`, `height` | 0이면 `first_frame` 크기를 그대로 사용 |
+| `i2v_method` | `auto` + **설치돼 있는** i2v 노드 목록 + text_to_video |
+| `i2v_method_override` | 목록에 없는 커스텀 i2v 노드 이름을 직접 입력 |
+
+출력은 `VIDEO`, `frames`(IMAGE), `latent`.
+
+**어떻게 모델 비종속이 되는가.** 아키텍처마다 이미지 조건부 노드가 다르고
+(`WanImageToVideo`, `LTXVImgToVideo`, `HunyuanImageToVideo`, `SVD_img2vid_Conditioning`,
+`CosmosImageToVideoLatent` ...) 입력 이름도 제각각이다
+(`start_image` vs `init_image` vs `image`, `length` vs `video_frames`).
+이 노드는 쓸 만한 값을 전부 모아 두고, 대상 노드가 **선언한 INPUT_TYPES에 맞는 것만** 골라 넘긴다.
+출력도 RETURN_TYPES 기준으로 읽기 때문에, 조건부 출력이 하나든(Hunyuan)
+없든(Cosmos) 알아서 나머지를 유지한다. 그래서 ComfyUI에 새 아키텍처가 추가돼도
+이 팩을 고칠 필요 없이 `i2v_method` 드롭다운에 바로 나타난다.
+
+`auto`는 `clip_type`으로 추정한다 (wan → Wan*, hunyuan → Hunyuan*, ltxv → LTXV* ...).
+추정이 틀리면 드롭다운에서 직접 고르면 된다.
+`first_frame`을 연결하지 않으면 text-to-video로 떨어져 빈 latent로 생성한다.
+
+오디오 VAE는 넣지 않았다. 오디오 트랙 연결 방식이 모델마다 완전히 달라
+일반화가 불가능해서, 오디오는 **동영상으로 저장** 노드의 `audio` 입력으로 합치는 쪽이 낫다.
 
 ### 동영상으로 저장 — 주요 옵션
 
@@ -51,6 +90,9 @@ ffmpeg가 없어도 `gif` / `webp` / `png_sequence` 는 Pillow로 저장된다.
 ### 자주 쓰는 연결
 
 ```
+[이미지] ─▶ Image to Video (unet/clip/vae 직접 선택) ─ VIDEO ─▶ 저장
+                                                   └ frames ─▶ 동영상으로 저장 (mp4)
+
 [영상 모델/KSampler] ─ IMAGE ─▶ 프레임 보간(x2) ─▶ 동영상으로 저장 (mp4, 24fps)
 
 [이미지 1장] ─▶ 이미지 → 팬/줌 영상 (48프레임, zoom 1.0→1.3) ─▶ 동영상으로 저장
@@ -77,17 +119,22 @@ ffmpeg가 없어도 `gif` / `webp` / `png_sequence` 는 Pillow로 저장된다.
 ## 테스트
 
 ```bash
-python3 comfyui_nodes/yahwajeon_video/tests/test_core.py
+python3 comfyui_nodes/yahwajeon_video/tests/run_all.py
 ```
 
-ComfyUI도 torch도 없이 돌아간다 (영상 로직은 전부 numpy). ffmpeg가 없으면 관련 테스트만 건너뛴다.
+ComfyUI도 torch도 없이 돌아간다. 영상 로직은 전부 numpy고,
+Image to Video 노드는 `tests/fake_comfy.py`가 흉내 낸 가짜 ComfyUI 위에서
+"어떤 빌트인 노드를 어떤 인자로 호출했는지"를 검증한다.
+ffmpeg가 없으면 인코딩 관련 테스트만 건너뛴다.
 
 ## 구조
 
 ```
 yahwajeon_video/
 ├── __init__.py        NODE_CLASS_MAPPINGS (ComfyUI 진입점)
-├── compat.py          torch 텐서 ↔ numpy, 저장 경로 처리
+├── compat.py          torch 텐서 ↔ numpy, 저장 경로, VIDEO 타입
+├── builtin.py         빌트인 노드 탐색 + 인자 자동 매칭 (모델 비종속의 핵심)
+├── nodes_i2v.py       Image to Video 올인원 노드
 ├── imageops.py        켄번즈 / 보간 / 핑퐁 / 시트 분할 (numpy)
 ├── encode.py          프레임 → 동영상 파일
 ├── decode.py          동영상 파일 → 프레임

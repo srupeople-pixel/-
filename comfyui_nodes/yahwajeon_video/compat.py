@@ -124,3 +124,43 @@ def frames_to_images(frames):
     if torch is None:
         return out
     return torch.from_numpy(np.ascontiguousarray(out))
+
+
+def _video_api():
+    """ComfyUI 버전에 따라 다른 VIDEO 타입 API 를 찾아 준다. 없으면 None."""
+    candidates = (
+        ("comfy_api.latest._input_impl", "comfy_api.latest._util"),
+        ("comfy_api.input_impl", "comfy_api.util"),
+        ("comfy_api.input_impl.video_types", "comfy_api.util.video_types"),
+    )
+    for impl_name, util_name in candidates:
+        try:
+            impl = importlib.import_module(impl_name)
+            util = importlib.import_module(util_name)
+            video_from = getattr(impl, "VideoFromComponents", None)
+            components = getattr(util, "VideoComponents", None)
+            if video_from is not None and components is not None:
+                return video_from, components
+        except Exception:
+            continue
+    return None
+
+
+def video_supported():
+    return _video_api() is not None
+
+
+def make_video(images, fps, audio=None):
+    """IMAGE 배치를 ComfyUI VIDEO 객체로. 지원하지 않는 버전이면 None."""
+    api = _video_api()
+    if api is None:
+        return None
+    video_from, components = api
+    try:
+        from fractions import Fraction
+
+        return video_from(components(images=images,
+                                     audio=audio,
+                                     frame_rate=Fraction(round(float(fps) * 1000), 1000)))
+    except Exception:
+        return None

@@ -1,0 +1,302 @@
+"""모델 비종속 Image to Video 올인원 노드.
+
+unet / clip / vae / lora / clip_vision 을 전부 드롭다운에서 직접 고르고,
+이미지 조건부(i2v) 단계는 설치된 ComfyUI 의 빌트인 노드로 분기한다.
+WAN, LTXV, HunyuanVideo, SVD, Cosmos ... 무엇이든 같은 노드로 돌린다.
+"""
+
+from . import builtin, compat
+
+CATEGORY = "야화전/동영상"
+
+AUTO = "auto"
+NONE = "none"
+TEXT_TO_VIDEO = "text_to_video (이미지 조건 없음)"
+
+# 알려진 i2v 조건부 노드 — 설치돼 있는 것만 드롭다운에 뜬다.
+KNOWN_I2V = (
+    "WanFirstLastFrameToVideo",
+    "WanImageToVideo",
+    "WanFunInpaintToVideo",
+    "WanAnimateToVideo",
+    "LTXVImgToVideo",
+    "HunyuanImageToVideo",
+    "SVD_img2vid_Conditioning",
+    "CosmosImageToVideoLatent",
+)
+
+# 빈 latent 노드 — text_to_video 일 때 쓴다.
+KNOWN_EMPTY_LATENT = (
+    "EmptyWanLatentVideo",
+    "EmptyHunyuanLatentVideo",
+    "EmptyLTXVLatentVideo",
+    "EmptyCosmosLatentVideo",
+    "EmptyMochiLatentVideo",
+    "EmptyLatentImage",
+)
+
+# clip_type 힌트 → 우선 시도할 i2v 노드. 맞는 게 없으면 설치된 것 중 첫 번째.
+AUTO_HINTS = (
+    ("wan", ("WanFirstLastFrameToVideo", "WanImageToVideo")),
+    ("hunyuan", ("HunyuanImageToVideo",)),
+    ("ltxv", ("LTXVImgToVideo",)),
+    ("cosmos", ("CosmosImageToVideoLatent",)),
+    ("stable_video", ("SVD_img2vid_Conditioning",)),
+    ("stable_diffusion", ("SVD_img2vid_Conditioning",)),
+)
+
+WEIGHT_DTYPES = ("default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")
+
+
+def _combo(values, fallback):
+    """드롭다운 목록. 비어 있으면 안내 문구 하나라도 띄워 노드가 깨지지 않게."""
+    return list(values) if values else [fallback]
+
+
+class YahwaImageToVideo:
+    """Image to Video (모델 직접 지정)."""
+
+    @classmethod
+    def INPUT_TYPES(cls):
+        unets = _combo(builtin.model_list("diffusion_models", "unet"), "(diffusion_models 폴더 비어 있음)")
+        clips = _combo(builtin.model_list("text_encoders", "clip"), "(text_encoders 폴더 비어 있음)")
+        vaes = _combo(builtin.model_list("vae"), "(vae 폴더 비어 있음)")
+        loras = [NONE] + builtin.model_list("loras")
+        clip_visions = [NONE] + builtin.model_list("clip_vision")
+        methods = [AUTO] + builtin.available(KNOWN_I2V) + [TEXT_TO_VIDEO]
+
+        return {
+            "required": {
+                "unet_name": (unets,),
+                "weight_dtype": (list(WEIGHT_DTYPES),),
+                "clip_name": (clips,),
+                "clip_type": (builtin.clip_types(),),
+                "vae_name": (vaes,),
+                "prompt": ("STRING", {"multiline": True, "default": ""}),
+                "negative_prompt": ("STRING", {"multiline": True, "default": ""}),
+                "width": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 8,
+                                  "tooltip": "0 이면 first_frame 크기를 그대로 사용"}),
+                "height": ("INT", {"default": 0, "min": 0, "max": 8192, "step": 8}),
+                "duration": ("FLOAT", {"default": 5.0, "min": 0.1, "max": 120.0, "step": 0.1,
+                                       "tooltip": "초 단위. 프레임 수 = duration × fps"}),
+                "fps": ("FLOAT", {"default": 16.0, "min": 1.0, "max": 120.0, "step": 0.1}),
+                "snap_length_4n1": ("BOOLEAN", {"default": True,
+                                                "tooltip": "프레임 수를 4n+1 로 맞춤 (대부분의 영상 모델이 요구)"}),
+                "noise_seed": ("INT", {"default": 0, "min": 0, "max": 0xFFFFFFFFFFFFFFFF}),
+                "steps": ("INT", {"default": 20, "min": 1, "max": 1000}),
+                "cfg": ("FLOAT", {"default": 6.0, "min": 0.0, "max": 100.0, "step": 0.1}),
+                "sampler_name": (builtin.sampler_names(),),
+                "scheduler": (builtin.scheduler_names(),),
+                "denoise": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.01}),
+                "i2v_method": (methods, {"default": AUTO,
+                                         "tooltip": "auto = clip_type 으로 추정. 직접 고를 수도 있음"}),
+            },
+            "optional": {
+                "first_frame": ("IMAGE",),
+                "last_frame": ("IMAGE",),
+                "clip_name2": (["none"] + builtin.model_list("text_encoders", "clip"),
+                               {"tooltip": "듀얼 텍스트 인코더 모델용 (예: HunyuanVideo)"}),
+                "clip_vision_name": (clip_visions,
+                                     {"tooltip": "WAN/SVD 계열 i2v 에 필요"}),
+                "lora_name": (loras,),
+                "lora_strength": ("FLOAT", {"default": 1.0, "min": -10.0, "max": 10.0, "step": 0.01}),
+                "i2v_method_override": ("STRING", {"default": "",
+                                                   "tooltip": "목록에 없는 커스텀 i2v 노드 이름을 직접 입력"}),
+            },
+        }
+
+    RETURN_TYPES = ("VIDEO", "IMAGE", "LATENT")
+    RETURN_NAMES = ("VIDEO", "frames", "latent")
+    FUNCTION = "generate"
+    CATEGORY = CATEGORY
+
+    # ---- 내부 단계 -------------------------------------------------------
+
+    def _load_models(self, unet_name, weight_dtype, clip_name, clip_name2, clip_type, vae_name):
+        _, out = builtin.call_node("UNETLoader",
+                                   {"unet_name": unet_name, "weight_dtype": weight_dtype},
+                                   "확산 모델 로드")
+        model = out[0]
+
+        if clip_name2 and clip_name2 != NONE and builtin.get_node("DualCLIPLoader") is not None:
+            _, out = builtin.call_node(
+                "DualCLIPLoader",
+                {"clip_name1": clip_name, "clip_name2": clip_name2, "type": clip_type},
+                "텍스트 인코더 로드")
+        else:
+            _, out = builtin.call_node(
+                "CLIPLoader",
+                {"clip_name": clip_name, "type": clip_type, "clip_type": clip_type},
+                "텍스트 인코더 로드")
+        clip = out[0]
+
+        _, out = builtin.call_node("VAELoader", {"vae_name": vae_name}, "VAE 로드")
+        return model, clip, out[0]
+
+    def _apply_lora(self, model, clip, lora_name, lora_strength):
+        if not lora_name or lora_name == NONE or lora_strength == 0.0:
+            return model, clip
+        node_cls, out = builtin.call_node(
+            "LoraLoader",
+            {"model": model, "clip": clip, "lora_name": lora_name,
+             "strength_model": lora_strength, "strength_clip": lora_strength},
+            "LoRA 적용")
+        models = builtin.outputs_by_type(node_cls, out, "MODEL")
+        clips = builtin.outputs_by_type(node_cls, out, "CLIP")
+        return (models[0] if models else model), (clips[0] if clips else clip)
+
+    def _encode_text(self, clip, text):
+        _, out = builtin.call_node("CLIPTextEncode", {"clip": clip, "text": text}, "프롬프트 인코딩")
+        return out[0]
+
+    def _load_clip_vision(self, clip_vision_name):
+        if not clip_vision_name or clip_vision_name == NONE:
+            return None
+        _, out = builtin.call_node("CLIPVisionLoader",
+                                   {"clip_name": clip_vision_name}, "CLIP Vision 로드")
+        return out[0]
+
+    def _encode_vision(self, clip_vision, image):
+        if clip_vision is None or image is None:
+            return None
+        _, out = builtin.call_node("CLIPVisionEncode",
+                                   {"clip_vision": clip_vision, "image": image, "crop": "center"},
+                                   "CLIP Vision 인코딩")
+        return out[0]
+
+    def _choose_method(self, i2v_method, override, clip_type, has_image, has_last_frame):
+        if override:
+            return override.strip()
+        if i2v_method == TEXT_TO_VIDEO or not has_image:
+            return TEXT_TO_VIDEO
+        if i2v_method != AUTO:
+            return i2v_method
+
+        installed = builtin.available(KNOWN_I2V)
+        if not installed:
+            return TEXT_TO_VIDEO
+
+        for hint, candidates in AUTO_HINTS:
+            if hint in (clip_type or "").lower():
+                for name in candidates:
+                    if name in installed:
+                        # 끝 프레임이 없으면 first/last 전용 노드는 건너뛴다
+                        if "FirstLastFrame" in name and not has_last_frame:
+                            continue
+                        return name
+        for name in installed:
+            if "FirstLastFrame" in name and not has_last_frame:
+                continue
+            return name
+        return installed[0]
+
+    def _empty_latent(self, pool):
+        for name in builtin.available(KNOWN_EMPTY_LATENT):
+            node_cls, out = builtin.call_node(name, pool, "빈 latent 생성")
+            latents = builtin.outputs_by_type(node_cls, out, "LATENT")
+            if latents:
+                return latents[0]
+        raise RuntimeError(
+            "빈 latent 를 만들 노드를 찾지 못했습니다. i2v_method 를 직접 고르거나 "
+            "first_frame 을 연결하세요.")
+
+    def _conditioning(self, method, pool, positive, negative):
+        """i2v 노드를 호출해 (positive, negative, latent) 를 갱신한다."""
+        if method == TEXT_TO_VIDEO:
+            return positive, negative, self._empty_latent(pool)
+
+        node_cls, out = builtin.call_node(method, pool, "이미지 조건부(i2v)")
+        conds = builtin.outputs_by_type(node_cls, out, "CONDITIONING")
+        latents = builtin.outputs_by_type(node_cls, out, "LATENT")
+
+        if len(conds) >= 1:
+            positive = conds[0]
+        if len(conds) >= 2:
+            negative = conds[1]
+        if not latents:
+            raise RuntimeError("'%s' 노드가 LATENT 를 돌려주지 않았습니다." % method)
+        return positive, negative, latents[0]
+
+    # ---- 실행 -----------------------------------------------------------
+
+    def generate(self, unet_name, weight_dtype, clip_name, clip_type, vae_name,
+                 prompt, negative_prompt, width, height, duration, fps,
+                 snap_length_4n1, noise_seed, steps, cfg, sampler_name, scheduler,
+                 denoise, i2v_method,
+                 first_frame=None, last_frame=None, clip_name2=NONE,
+                 clip_vision_name=NONE, lora_name=NONE, lora_strength=1.0,
+                 i2v_method_override=""):
+
+        width, height = self._resolve_size(width, height, first_frame)
+        length = self._resolve_length(duration, fps, snap_length_4n1)
+
+        model, clip, vae = self._load_models(
+            unet_name, weight_dtype, clip_name, clip_name2, clip_type, vae_name)
+        model, clip = self._apply_lora(model, clip, lora_name, lora_strength)
+
+        positive = self._encode_text(clip, prompt)
+        negative = self._encode_text(clip, negative_prompt)
+
+        clip_vision = self._load_clip_vision(clip_vision_name)
+        clip_vision_output = self._encode_vision(clip_vision, first_frame)
+
+        method = self._choose_method(i2v_method, i2v_method_override, clip_type,
+                                     first_frame is not None, last_frame is not None)
+
+        # i2v 노드마다 입력 이름이 달라서, 쓸 만한 값을 전부 올려 두고
+        # builtin.call_node 가 해당 노드가 선언한 것만 골라 쓰게 한다.
+        pool = {
+            "positive": positive,
+            "negative": negative,
+            "vae": vae,
+            "width": width,
+            "height": height,
+            "length": length,
+            "video_frames": length,
+            "batch_size": 1,
+            "fps": int(round(fps)),
+            "start_image": first_frame,
+            "image": first_frame,
+            "init_image": first_frame,
+            "end_image": last_frame,
+            "clip_vision": clip_vision,
+            "clip_vision_output": clip_vision_output,
+            "clip_vision_start_image": clip_vision_output,
+        }
+        if last_frame is not None:
+            pool["clip_vision_end_image"] = self._encode_vision(clip_vision, last_frame)
+
+        positive, negative, latent = self._conditioning(method, pool, positive, negative)
+
+        _, out = builtin.call_node(
+            "KSampler",
+            {"model": model, "seed": noise_seed, "noise_seed": noise_seed, "steps": steps,
+             "cfg": cfg, "sampler_name": sampler_name, "scheduler": scheduler,
+             "positive": positive, "negative": negative, "latent_image": latent,
+             "denoise": denoise},
+            "샘플링")
+        sampled = out[0]
+
+        _, out = builtin.call_node("VAEDecode", {"samples": sampled, "vae": vae}, "VAE 디코딩")
+        frames = out[0]
+
+        return (compat.make_video(frames, fps), frames, sampled)
+
+    @staticmethod
+    def _resolve_size(width, height, first_frame):
+        if width > 0 and height > 0:
+            return int(width), int(height)
+        if first_frame is None:
+            raise RuntimeError("width/height 가 0 이면 first_frame 을 연결해야 합니다.")
+        shape = getattr(first_frame, "shape", None)
+        if not shape or len(shape) < 3:
+            raise RuntimeError("first_frame 에서 크기를 읽을 수 없습니다.")
+        source_h, source_w = int(shape[-3]), int(shape[-2])
+        return (int(width) or source_w), (int(height) or source_h)
+
+    @staticmethod
+    def _resolve_length(duration, fps, snap):
+        length = max(1, int(round(float(duration) * float(fps))))
+        if snap:
+            length = max(1, int(round((length - 1) / 4.0)) * 4 + 1)
+        return length
