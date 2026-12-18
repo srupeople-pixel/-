@@ -723,3 +723,84 @@ class TestArchHint(I2VTestCase):
     def test_svd_node_is_not_used_for_video_models(self):
         self.run_node(model=fake_model("WanModel", 16, 3))
         self.assertFalse(fake_comfy.called("SVD_img2vid_Conditioning"))
+
+
+def fake_vae(channels, dimensions, downscale=8):
+    vae = type("VAE", (object,), {})()
+    vae.latent_channels = channels
+    vae.latent_dim = dimensions
+    vae.downscale_ratio = downscale
+    return vae
+
+
+class TestVaeMatchesModel(I2VTestCase):
+    """VAE 가 모델과 다르면 무거운 인코딩을 시작하기 전에 멈춰야 한다."""
+
+    def test_channel_mismatch_stops_before_anything_runs(self):
+        # 실제 버그: 모델은 16채널인데 VAE 가 24채널짜리라, 어떤 i2v 노드를 골라도
+        # "expanded size of the tensor (84) must match the existing size (42)" 로 터졌다
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("WanModel", 16, 3),
+                          vae=fake_vae(24, 3, downscale=16))
+        message = str(ctx.exception)
+        self.assertIn("VAE 가 모델과 맞지 않습니다", message)
+        self.assertIn("모델은 16채널, 이 VAE 는 24채널", message)
+        self.assertIn("1/16", message)
+        self.assertIn("vae_name", message)
+        self.assertFalse(fake_comfy.called("CLIPTextEncode"),
+                         "VAE 가 틀렸는데 인코딩을 시작하면 안 된다")
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+    def test_dimension_mismatch_is_reported(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("WanModel", 16, 3), vae=fake_vae(16, 2))
+        self.assertIn("latent 차원 수", str(ctx.exception))
+
+    def test_matching_vae_goes_through(self):
+        self.run_node(model=fake_model("WanModel", 16, 3), vae=fake_vae(16, 3))
+        self.assertTrue(fake_comfy.called("WanImageToVideo"))
+
+    def test_unknown_vae_does_not_block(self):
+        self.run_node(model=fake_model("WanModel", 16, 3), vae="VAE:unknown")
+        self.assertTrue(fake_comfy.called("WanImageToVideo"))
+
+
+class TestUnknownNodesNeedToMatchTheArch(I2VTestCase):
+    """auto 가 '모양만 i2v 인' 아무 노드나 집으면 안 된다."""
+
+    def add_node(self, mappings, name):
+        mappings[name] = type(name, (object,), {
+            "INPUT_TYPES": classmethod(lambda cls: {
+                "required": {"vae": fake_comfy.ANY, "width": fake_comfy.INT,
+                             "height": fake_comfy.INT, "length": fake_comfy.INT,
+                             "batch_size": fake_comfy.INT},
+                "optional": {"start_image": fake_comfy.ANY}}),
+            "RETURN_TYPES": ("LATENT",),
+            "FUNCTION": "run",
+            "run": lambda self, _n=name, **kw: (fake_comfy.CALLS.append((_n, kw))
+                                                or ("LATENT:" + _n,)),
+        })
+
+    def test_unrelated_node_is_not_picked(self):
+        # 실제 버그: auto 가 상관없는 CosmosPredict2ImageToVideoLatent 를 집어
+        # VAE 인코딩까지 돌린 뒤 모양 오류로 터졌다
+        mappings = fake_comfy.install()
+        self.add_node(mappings, "CosmosPredict2ImageToVideoLatent")
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("QwenImageTransformer2DModel", 16, 2))
+        self.assertIn("이미지 latent", str(ctx.exception))
+        self.assertFalse(fake_comfy.called("CosmosPredict2ImageToVideoLatent"))
+
+    def test_node_named_after_the_arch_is_picked(self):
+        mappings = fake_comfy.install(exclude=ALL_KNOWN_I2V)
+        self.add_node(mappings, "MiniMaxH3ImageToVideo")
+        self.add_node(mappings, "SomeOtherArchImageToVideo")
+        self.run_node(model=fake_model("MiniMaxH3", 16, 3))
+        self.assertTrue(fake_comfy.called("MiniMaxH3ImageToVideo"))
+        self.assertFalse(fake_comfy.called("SomeOtherArchImageToVideo"))
+
+    def test_without_a_readable_arch_any_shaped_node_is_allowed(self):
+        mappings = fake_comfy.install(exclude=ALL_KNOWN_I2V)
+        self.add_node(mappings, "SomeArchImageToVideo")
+        self.run_node()  # 모델을 소켓으로 안 넣으면 아키텍처를 읽을 수 없다
+        self.assertTrue(fake_comfy.called("SomeArchImageToVideo"))

@@ -343,8 +343,9 @@ class YahwaImageToVideo:
         # latent 형식이 모델과 다른 노드는 넣어 봐야 모양 오류로 터진다
         known = [name for name in builtin.available(KNOWN_I2V)
                  if _i2v_fits_model(name, channels, dimensions)]
-        # 아는 노드 먼저, 그다음 이름은 몰라도 모양이 i2v 인 노드
-        installed = known + builtin.discover_i2v_nodes(KNOWN_I2V)
+        # 아는 노드 먼저, 그다음 '이 모델 전용으로 보이는' 모르는 노드.
+        # 모양만 i2v 인 아무 노드나 집으면 엉뚱한 걸 돌려 시간만 버린다.
+        installed = known + self._matching_unknown_nodes(arch)
         if not installed:
             raise RuntimeError(self._no_method_message(arch, dimensions))
         # SVD 체크포인트는 전용 노드 말고는 맞는 게 없다
@@ -378,6 +379,51 @@ class YahwaImageToVideo:
             "clip_type 을 모델에 맞게 바꾸거나, i2v_method 에서 직접 고르거나, "
             "전용 노드가 있으면 i2v_method_override 에 그 이름을 적으세요."
             % ("; ".join(blocked) if blocked else "설치된 i2v 노드 없음"))
+
+    @staticmethod
+    def _matching_unknown_nodes(arch):
+        """KNOWN_I2V 에 없지만 이 모델 전용으로 보이는 i2v 노드.
+
+        아키텍처 이름 조각이 노드 이름에 들어 있어야 한다 (WanModel ↔ Wan*).
+        아키텍처를 못 읽으면 판단 근거가 없으니 모양만 맞는 것들을 전부 준다.
+        """
+        unknown = builtin.discover_i2v_nodes(KNOWN_I2V)
+        tokens = builtin.arch_tokens(arch)
+        if not tokens:
+            return unknown
+        return [name for name in unknown
+                if any(token in name.lower() for token in tokens)]
+
+    def _check_vae_matches_model(self, model, vae):
+        """VAE 의 latent 채널/차원을 모델이 선언한 것과 대조한다.
+
+        여기가 어긋나면 어떤 i2v 노드를 골라도 전부 모양 오류로 터진다.
+        무거운 인코딩을 시작하기 전에 잡아야 한다.
+        """
+        arch, channels, dimensions = builtin.model_info(model)
+        vae_channels, vae_dimensions, downscale = builtin.vae_info(vae)
+
+        problems = []
+        if channels is not None and vae_channels is not None and channels != vae_channels:
+            problems.append("latent 채널 수 — 모델은 %d채널, 이 VAE 는 %d채널"
+                            % (channels, vae_channels))
+        if dimensions is not None and vae_dimensions is not None and dimensions != vae_dimensions:
+            problems.append("latent 차원 수 — 모델은 %d, 이 VAE 는 %d"
+                            % (dimensions, vae_dimensions))
+        if not problems:
+            return
+
+        lines = ["VAE 가 모델과 맞지 않습니다. 이 조합으로는 어떤 i2v 노드를 골라도 "
+                 "전부 모양(shape) 오류로 터집니다."]
+        lines.extend("  " + problem for problem in problems)
+        lines.append("  모델: %s" % self._model_label(arch, dimensions))
+        if downscale:
+            lines.append("  이 VAE 의 공간 압축비: 1/%s" % (int(downscale)
+                                                           if float(downscale).is_integer()
+                                                           else downscale))
+        lines.append("  vae_name 을 이 모델 전용 VAE 로 바꾸세요. 통합 체크포인트를 "
+                     "쓰는 중이면 override_vae 를 꺼서 내장 VAE 를 쓰면 됩니다.")
+        raise RuntimeError("\n".join(lines))
 
     @staticmethod
     def _model_label(arch, dimensions):
@@ -495,6 +541,7 @@ class YahwaImageToVideo:
             clip_name2, clip_type, vae_name, override_vae, override_clip,
             ext_model=model, ext_clip=clip, ext_vae=vae)
         model, clip = self._apply_lora(model, clip, lora_name, lora_strength)
+        self._check_vae_matches_model(model, vae)
 
         # SVD 체크포인트처럼 텍스트 인코더가 없으면 프롬프트를 인코딩할 수 없다.
         # 이때 conditioning 은 i2v 노드(SVD_img2vid_Conditioning)가 만들어 준다.

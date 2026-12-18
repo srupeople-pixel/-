@@ -8,6 +8,7 @@ INPUT_TYPES 에 맞춰 자동으로 걸러 낸다. 그래서 새 아키텍처가
 
 import importlib
 import os
+import re
 import traceback
 
 
@@ -376,3 +377,38 @@ def latent_channels(latent):
         return int(shape[1]) if shape is not None and len(shape) >= 2 else None
     except (TypeError, ValueError, IndexError):
         return None
+
+
+def vae_info(vae):
+    """(channels, dimensions, downscale). comfy.sd.VAE 가 들고 있는 값. 모르면 None."""
+    channels = getattr(vae, "latent_channels", None)
+    dimensions = getattr(vae, "latent_dim", None)
+    downscale = getattr(vae, "downscale_ratio", None)
+    if not isinstance(channels, int):
+        channels = None
+    if not isinstance(dimensions, int):
+        dimensions = None
+    if not isinstance(downscale, (int, float)):
+        downscale = None
+    return channels, dimensions, downscale
+
+
+_GENERIC_ARCH_WORDS = frozenset((
+    "model", "models", "transformer", "transformers", "unet", "dit", "net",
+    "video", "image", "images", "latent", "diffusion", "predict", "base",
+    "2d", "3d", "v1", "v2", "v3", "xl", "pipeline",
+))
+
+
+def arch_tokens(arch):
+    """아키텍처 클래스 이름에서 모델 계열을 나타내는 조각만 뽑는다.
+
+    'QwenImageTransformer2DModel' -> {'qwen'}, 'WanModel' -> {'wan'}.
+    일반적인 단어(Model/Transformer/Video...)는 아무 노드 이름에나 들어 있어서 뺀다.
+    """
+    if not arch:
+        return set()
+    # CamelCase 를 단어로 쪼갠다 (숫자는 버린다): LTXVTransformer3D -> LTXV, Transformer, D
+    words = re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+", arch)
+    return {word.lower() for word in words
+            if len(word) >= 3 and word.lower() not in _GENERIC_ARCH_WORDS}
