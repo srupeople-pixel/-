@@ -102,9 +102,21 @@ Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대�
 없든(Cosmos) 알아서 나머지를 유지한다. 그래서 ComfyUI에 새 아키텍처가 추가돼도
 이 팩을 고칠 필요 없이 `i2v_method` 드롭다운에 바로 나타난다.
 
-`auto`는 `clip_type`으로 추정하고(wan → Wan*, hunyuan → Hunyuan*, ltxv → LTXV* ...),
-그 후보를 **지금 가진 입력으로 실제 호출할 수 있는지** 확인한 다음 고른다.
+`auto`는 **모델이 스스로 알려주는 값**을 먼저 믿는다. ComfyUI 모델은
+`latent_format`에 채널 수와 차원 수(이미지 = 2, 영상 = 3)를, `diffusion_model`
+클래스 이름에 아키텍처를 들고 있다. 그래서 `auto`는
+
+1. 아키텍처 이름으로 후보를 정렬하고 (`WanModel` → Wan\*, `LTXVTransformer3D` → LTXV\*),
+2. latent 형식이 모델과 **다른** 노드는 후보에서 뺀 뒤
+   (SVD는 프레임을 배치 차원에 쌓아 4차원 latent를 쓰므로 영상 모델에는 안 쓴다),
+3. 남은 후보가 **지금 가진 입력으로 실제 호출 가능한지** 확인한다.
+
+`clip_type`은 아키텍처를 못 읽을 때의 보조 수단일 뿐이다.
 추정이 틀리면 드롭다운에서 직접 고르면 된다.
+
+샘플링 직전에 i2v 노드가 만든 latent를 모델이 선언한 형식과 한 번 더 대조한다.
+어긋나면 KSampler 안에서 `unpack` 같은 모양 오류로 터지는데 그 메시지로는 원인을
+알 수 없어서, 그 전에 **무엇이 몇 차원·몇 채널로 다른지** 알려 주고 멈춘다.
 `first_frame`을 연결하지 않으면 text-to-video로 떨어져 빈 latent로 생성한다.
 
 **이름을 모르는 i2v 노드도 찾아낸다.** 위 목록에 없는 노드라도, 설치된 노드 중

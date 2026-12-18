@@ -617,3 +617,109 @@ class TestUnknownArchitecture(I2VTestCase):
         self.assertIn("test_i2v.py:", message)          # 어디서 터졌는지
         self.assertIn("start_image=ndarray(1, 64, 48, 3)", message)  # 무엇을 넘겼는지
         self.assertIn("i2v_method_override", message)   # 어떻게 하라는지
+
+
+def fake_model(arch, channels, dimensions):
+    """latent 형식을 선언하는 가짜 ModelPatcher (ComfyUI 모델과 같은 모양)."""
+    inner = type("BaseModel", (object,), {})()
+    inner.diffusion_model = type(arch, (object,), {})()
+    inner.latent_format = type("LatentFormat", (object,), {
+        "latent_channels": channels, "latent_dimensions": dimensions})()
+    patcher = type("ModelPatcher", (object,), {})()
+    patcher.model = inner
+    return patcher
+
+
+def video_latent(channels=16, frames=21, height=63, width=84):
+    return {"samples": np.zeros((1, channels, frames, height, width), dtype=np.float32)}
+
+
+class TestLatentFormatMatch(I2VTestCase):
+    """모델이 선언한 latent 형식과 i2v 노드가 만든 latent 를 대조해야 한다."""
+
+    def wan_returns(self, latent):
+        self.mappings["WanImageToVideo"].run = (
+            lambda node_self, **kw: ("COND:wan_pos", "COND:wan_neg", latent))
+
+    def test_image_latent_model_has_no_usable_video_i2v_node(self):
+        # 실제 버그: Moody-Moss-Mix 는 4차원 latent 모델인데 WanImageToVideo 가
+        # 5차원 latent 를 만들어 KSampler 안에서 unpack 오류로 터졌다
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("QwenImageTransformer2DModel", 16, 2))
+        message = str(ctx.exception)
+        self.assertIn("QwenImageTransformer2DModel", message)
+        self.assertIn("이미지 latent", message)
+        self.assertIn("i2v_method_override", message)
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+        self.assertFalse(fake_comfy.called("KSampler"))
+
+    def test_mismatch_is_caught_before_sampling(self):
+        self.wan_returns(video_latent())
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("ImageModel", 16, 2),
+                          i2v_method="WanImageToVideo")
+        message = str(ctx.exception)
+        self.assertIn("차원 수가 다릅니다", message)
+        self.assertIn("모델은 4차원", message)
+        self.assertIn("5차원", message)
+        self.assertFalse(fake_comfy.called("KSampler"), "검증 전에 샘플링하면 안 된다")
+
+    def test_channel_mismatch_is_reported(self):
+        self.wan_returns(video_latent(channels=16))
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("WanModel", 32, 3),
+                          i2v_method="WanImageToVideo")
+        message = str(ctx.exception)
+        self.assertIn("채널 수가 다릅니다", message)
+        self.assertNotIn("차원 수가 다릅니다", message)
+
+    def test_matching_latent_goes_through(self):
+        latent = video_latent()
+        self.wan_returns(latent)
+        self.run_node(model=fake_model("WanModel", 16, 3))
+        self.assertIs(self.only_call("KSampler")["latent_image"], latent)
+
+    def test_unknown_latent_format_does_not_block(self):
+        # latent_format 을 못 읽는 모델(외부 로더 등)이면 그냥 통과시킨다
+        self.wan_returns(video_latent())
+        self.run_node(model="MODEL:unknown")
+        self.assertTrue(fake_comfy.called("KSampler"))
+
+
+class TestArchHint(I2VTestCase):
+    """clip_type 추측보다 모델이 알려주는 아키텍처 이름을 먼저 믿는다."""
+
+    def test_arch_name_beats_clip_type(self):
+        self.run_node(model=fake_model("LTXVTransformer3D", 128, 3),
+                      clip_type="wan")
+        self.assertTrue(fake_comfy.called("LTXVImgToVideo"))
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+    def test_clip_type_still_used_when_arch_is_unknown(self):
+        self.run_node(clip_type="ltxv")
+        self.assertTrue(fake_comfy.called("LTXVImgToVideo"))
+
+    def test_real_svd_model_still_gets_the_svd_node(self):
+        # SVD 는 프레임을 배치 차원에 쌓아 4차원 latent 를 쓴다 — 이미지 모델과
+        # 같은 랭크라서, 차원만 보고 거르면 SVD 가 통째로 막힌다
+        fake_comfy.install(exclude=("WanImageToVideo", "WanFirstLastFrameToVideo",
+                                    "LTXVImgToVideo", "HunyuanImageToVideo",
+                                    "CosmosImageToVideoLatent"))
+        self.run_node(model=fake_model("VideoUNet", 4, 2),
+                      clip_vision_name="clip_vision_h.safetensors")
+        self.assertTrue(fake_comfy.called("SVD_img2vid_Conditioning"))
+
+    def test_svd_node_is_not_used_for_other_image_models(self):
+        # 16채널 이미지 모델에 SVD(4채널 고정) 를 붙이면 안 된다
+        fake_comfy.install(exclude=("WanImageToVideo", "WanFirstLastFrameToVideo",
+                                    "LTXVImgToVideo", "HunyuanImageToVideo",
+                                    "CosmosImageToVideoLatent"))
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(model=fake_model("QwenImageTransformer2DModel", 16, 2),
+                          clip_vision_name="clip_vision_h.safetensors")
+        self.assertIn("이미지 latent", str(ctx.exception))
+        self.assertFalse(fake_comfy.called("SVD_img2vid_Conditioning"))
+
+    def test_svd_node_is_not_used_for_video_models(self):
+        self.run_node(model=fake_model("WanModel", 16, 3))
+        self.assertFalse(fake_comfy.called("SVD_img2vid_Conditioning"))

@@ -337,3 +337,42 @@ def _discover_all(mappings):
             continue
         found.append(name)
     return sorted(found)
+
+
+# ---- 모델이 스스로 알려주는 latent 형식 ------------------------------------
+# ComfyUI 모델은 latent_format 에 채널 수와 차원 수를 들고 있고
+# (이미지 모델 = 2, 영상 모델 = 3), diffusion_model 클래스 이름이 아키텍처다.
+# 이걸 읽으면 clip_type 추측보다 훨씬 정확하게 맞는 i2v 노드를 고를 수 있다.
+
+def model_info(model):
+    """(arch, channels, dimensions). 알 수 없는 값은 None."""
+    inner = getattr(model, "model", None) or model
+    latent_format = getattr(inner, "latent_format", None)
+    diffusion = getattr(inner, "diffusion_model", None)
+    arch = type(diffusion).__name__ if diffusion is not None else None
+    channels = getattr(latent_format, "latent_channels", None)
+    dimensions = getattr(latent_format, "latent_dimensions", None)
+    return (arch if isinstance(arch, str) else None,
+            channels if isinstance(channels, int) else None,
+            dimensions if isinstance(dimensions, int) else None)
+
+
+def latent_rank(latent):
+    """LATENT 의 차원 수. samples 가 없거나 shape 를 모르면 None."""
+    if not isinstance(latent, dict):
+        return None
+    shape = getattr(latent.get("samples"), "shape", None)
+    try:
+        return len(shape) if shape is not None else None
+    except TypeError:
+        return None
+
+
+def latent_channels(latent):
+    if not isinstance(latent, dict):
+        return None
+    shape = getattr(latent.get("samples"), "shape", None)
+    try:
+        return int(shape[1]) if shape is not None and len(shape) >= 2 else None
+    except (TypeError, ValueError, IndexError):
+        return None

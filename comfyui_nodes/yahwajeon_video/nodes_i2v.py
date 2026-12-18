@@ -36,6 +36,34 @@ KNOWN_EMPTY_LATENT = (
     "EmptyLatentImage",
 )
 
+# diffusion_model 클래스 이름 조각 → 우선 시도할 i2v 노드.
+# 모델이 스스로 알려주는 값이라 clip_type 추측보다 훨씬 정확하다.
+ARCH_HINTS = (
+    ("wan", ("WanFirstLastFrameToVideo", "WanImageToVideo")),
+    ("hunyuanvideo", ("HunyuanImageToVideo",)),
+    ("ltxv", ("LTXVImgToVideo",)),
+    ("lightricks", ("LTXVImgToVideo",)),
+    ("cosmos", ("CosmosImageToVideoLatent",)),
+    ("videounet", ("SVD_img2vid_Conditioning",)),
+)
+
+# 각 i2v 노드가 만드는 latent 의 차원 수 (latent_format.latent_dimensions 기준:
+# 2 = (B,C,H,W), 3 = (B,C,T,H,W)). SVD 는 프레임을 배치 차원에 쌓아 2를 쓴다.
+DEFAULT_I2V_DIMENSIONS = 3
+I2V_DIMENSIONS = {"SVD_img2vid_Conditioning": 2}
+
+# 채널 수가 모델과 무관하게 고정인 노드만 적는다. 나머지는 모델을 따라가므로 비워 둔다.
+I2V_CHANNELS = {"SVD_img2vid_Conditioning": 4}
+
+
+def _i2v_fits_model(node_name, channels, dimensions):
+    """그 노드가 만드는 latent 를 이 모델이 받을 수 있는지."""
+    if dimensions is not None and I2V_DIMENSIONS.get(
+            node_name, DEFAULT_I2V_DIMENSIONS) != dimensions:
+        return False
+    fixed = I2V_CHANNELS.get(node_name)
+    return not (channels is not None and fixed is not None and fixed != channels)
+
 # clip_type 힌트 → 우선 시도할 i2v 노드. 맞는 게 없으면 설치된 것 중 첫 번째.
 AUTO_HINTS = (
     ("wan", ("WanFirstLastFrameToVideo", "WanImageToVideo")),
@@ -298,7 +326,7 @@ class YahwaImageToVideo:
         return out[0]
 
     def _choose_method(self, i2v_method, override, clip_type, has_image, has_last_frame,
-                       model_source=SOURCE_DIFFUSION, pool=None):
+                       model_source=SOURCE_DIFFUSION, pool=None, model=None):
         """auto 는 '설치돼 있고, 지금 가진 입력으로 실제 실행 가능한' 노드를 고른다."""
         if override:
             return override.strip()
@@ -307,18 +335,30 @@ class YahwaImageToVideo:
         if i2v_method != AUTO:
             return i2v_method
 
+        if model is not None:
+            arch, channels, dimensions = builtin.model_info(model)
+        else:
+            arch, channels, dimensions = None, None, None
+
+        # latent 형식이 모델과 다른 노드는 넣어 봐야 모양 오류로 터진다
+        known = [name for name in builtin.available(KNOWN_I2V)
+                 if _i2v_fits_model(name, channels, dimensions)]
         # 아는 노드 먼저, 그다음 이름은 몰라도 모양이 i2v 인 노드
-        installed = builtin.available(KNOWN_I2V) + builtin.discover_i2v_nodes(KNOWN_I2V)
+        installed = known + builtin.discover_i2v_nodes(KNOWN_I2V)
         if not installed:
-            return TEXT_TO_VIDEO
+            raise RuntimeError(self._no_method_message(arch, dimensions))
         # SVD 체크포인트는 전용 노드 말고는 맞는 게 없다
         if model_source == SOURCE_CHECKPOINT_SVD and "SVD_img2vid_Conditioning" in installed:
             return "SVD_img2vid_Conditioning"
 
         ordered = []
+        for hint, candidates in ARCH_HINTS:
+            if hint in (arch or "").lower():
+                ordered.extend(name for name in candidates if name in installed)
         for hint, candidates in AUTO_HINTS:
             if hint in (clip_type or "").lower():
-                ordered.extend(name for name in candidates if name in installed)
+                ordered.extend(name for name in candidates
+                               if name in installed and name not in ordered)
         ordered.extend(name for name in installed if name not in ordered)
 
         blocked = []
@@ -338,6 +378,62 @@ class YahwaImageToVideo:
             "clip_type 을 모델에 맞게 바꾸거나, i2v_method 에서 직접 고르거나, "
             "전용 노드가 있으면 i2v_method_override 에 그 이름을 적으세요."
             % ("; ".join(blocked) if blocked else "설치된 i2v 노드 없음"))
+
+    @staticmethod
+    def _model_label(arch, dimensions):
+        if arch and dimensions is not None:
+            return "%s (%d차원 latent)" % (arch, dimensions + 2)
+        if arch:
+            return arch
+        return "알 수 없음"
+
+    def _no_method_message(self, arch, dimensions):
+        lines = ["지금 입력으로 실행할 수 있는 i2v 노드를 찾지 못했습니다.",
+                 "  모델: %s" % self._model_label(arch, dimensions)]
+        if dimensions is not None and dimensions < DEFAULT_I2V_DIMENSIONS:
+            lines.append(
+                "  이 모델은 이미지 latent 를 쓰는 모델이라, WAN·LTX·Hunyuan 같은 "
+                "영상 i2v 노드가 만든 latent 를 넣을 수 없습니다.")
+            lines.append(
+                "  이 모델 전용 노드 팩을 설치한 뒤 i2v_method_override 에 그 노드 "
+                "이름을 적거나, 영상 전용 모델(WAN 등)로 바꾸세요.")
+        else:
+            lines.append("  설치된 i2v 노드가 없습니다. i2v_method_override 에 "
+                         "노드 이름을 직접 적거나 ComfyUI 를 업데이트하세요.")
+        return "\n".join(lines)
+
+    def _check_latent_matches_model(self, model, latent, method):
+        """샘플링 전에 latent 형식을 모델이 선언한 것과 대조한다.
+
+        어긋나면 KSampler 안에서 'unpack' 같은 모양 오류로 터지는데, 그 메시지로는
+        원인을 알 수 없다. 여기서 먼저 무엇이 어떻게 다른지 알려 주고 멈춘다.
+        """
+        arch, channels, dimensions = builtin.model_info(model)
+        rank = builtin.latent_rank(latent)
+        got_channels = builtin.latent_channels(latent)
+
+        problems = []
+        if dimensions is not None and rank is not None and rank != dimensions + 2:
+            problems.append("차원 수가 다릅니다 — 모델은 %d차원, '%s' 가 만든 latent 는 %d차원"
+                            % (dimensions + 2, method, rank))
+        if channels is not None and got_channels is not None and channels != got_channels:
+            problems.append("채널 수가 다릅니다 — 모델은 %d채널, '%s' 가 만든 latent 는 %d채널"
+                            % (channels, method, got_channels))
+        if not problems:
+            return
+
+        lines = ["모델과 i2v 노드의 latent 형식이 서로 맞지 않습니다. "
+                 "이대로 샘플링하면 모양(shape) 오류로 터집니다."]
+        lines.extend("  " + problem for problem in problems)
+        lines.append("  모델: %s" % self._model_label(arch, dimensions))
+        if dimensions is not None and dimensions < DEFAULT_I2V_DIMENSIONS:
+            lines.append("  이 모델은 이미지 latent 모델입니다. 영상 i2v 노드로는 "
+                         "안 되고, 이 모델 전용 노드 팩이 필요합니다 — 설치한 뒤 "
+                         "i2v_method_override 에 그 노드 이름을 적으세요.")
+        else:
+            lines.append("  i2v_method 를 모델 아키텍처에 맞는 것으로 바꾸거나, "
+                         "전용 노드 이름을 i2v_method_override 에 적으세요.")
+        raise RuntimeError("\n".join(lines))
 
     def _empty_latent(self, pool):
         for name in builtin.available(KNOWN_EMPTY_LATENT):
@@ -437,9 +533,10 @@ class YahwaImageToVideo:
 
         method = self._choose_method(i2v_method, i2v_method_override, clip_type,
                                      first_frame is not None, last_frame is not None,
-                                     model_source, pool)
+                                     model_source, pool, model)
 
         positive, negative, latent = self._conditioning(method, pool, positive, negative)
+        self._check_latent_matches_model(model, latent, method)
 
         _, out = builtin.call_node(
             "KSampler",
