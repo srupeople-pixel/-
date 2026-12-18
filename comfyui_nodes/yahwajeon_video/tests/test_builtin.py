@@ -122,3 +122,140 @@ class TestCallNodeNormalizes(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class FakeTensor(object):
+    """shape 만 흉내 내는 가짜 텐서."""
+
+    def __init__(self, *shape):
+        self.shape = shape
+
+
+class TestCallFailureDiagnostics(unittest.TestCase):
+    """빌트인 노드가 터졌을 때 '어느 노드가, 어떤 입력으로, 어디서' 를 남겨야 한다."""
+
+    def setUp(self):
+        self.mappings = fake_comfy.install()
+        self.addCleanup(fake_comfy.uninstall)
+
+    def pool(self, **extra):
+        """WanImageToVideo 가 실행 단계까지 가도록 필수 입력을 채운 pool."""
+        base = {"positive": POSITIVE, "negative": NEGATIVE, "vae": "vae_obj"}
+        base.update(extra)
+        return base
+
+    def _boom(self, exc):
+        node = self.mappings["WanImageToVideo"]
+
+        def run(self, **kwargs):
+            raise exc
+
+        node.run = run  # install() 이 테스트마다 클래스를 새로 만들어 뒷정리 불필요
+        return node
+
+    def test_failure_names_node_purpose_and_original_error(self):
+        self._boom(ValueError("too many values to unpack (expected 4)"))
+        with self.assertRaises(RuntimeError) as caught:
+            builtin.call_node("WanImageToVideo", {
+                "positive": POSITIVE, "negative": NEGATIVE, "vae": "vae_obj",
+                "start_image": FakeTensor(1, 720, 1280, 3)}, "이미지 조건부(i2v)")
+        message = str(caught.exception)
+        self.assertIn("WanImageToVideo", message)
+        self.assertIn("이미지 조건부(i2v)", message)
+        self.assertIn("ValueError", message)
+        self.assertIn("too many values to unpack (expected 4)", message)
+
+    def test_failure_reports_where_it_was_raised(self):
+        self._boom(ValueError("boom"))
+        with self.assertRaises(RuntimeError) as caught:
+            builtin.call_node("WanImageToVideo", self.pool())
+        self.assertIn("위치: test_builtin.py:", str(caught.exception))
+
+    def test_failure_lists_inputs_with_tensor_shapes(self):
+        self._boom(RuntimeError("bad"))
+        with self.assertRaises(RuntimeError) as caught:
+            builtin.call_node("WanImageToVideo", self.pool(
+                start_image=FakeTensor(1, 720, 1280, 3), length=81))
+        message = str(caught.exception)
+        self.assertIn("start_image=FakeTensor(1, 720, 1280, 3)", message)
+        self.assertIn("length=81", message)
+
+    def test_shape_errors_get_a_model_mismatch_hint(self):
+        self._boom(ValueError("too many values to unpack (expected 4)"))
+        with self.assertRaises(RuntimeError) as caught:
+            builtin.call_node("WanImageToVideo", self.pool())
+        self.assertIn("i2v_method_override", str(caught.exception))
+
+    def test_unrelated_errors_get_no_hint(self):
+        self._boom(RuntimeError("파일을 열 수 없습니다"))
+        with self.assertRaises(RuntimeError) as caught:
+            builtin.call_node("WanImageToVideo", self.pool())
+        self.assertNotIn("힌트", str(caught.exception))
+
+    def test_cancel_and_oom_are_not_swallowed(self):
+        for class_name in ("InterruptProcessingException", "OutOfMemoryError"):
+            exc_type = type(class_name, (Exception,), {})
+            self._boom(exc_type("stop"))
+            with self.assertRaises(exc_type):
+                builtin.call_node("WanImageToVideo", self.pool())
+
+    def test_latent_inputs_are_summarized_with_shape(self):
+        self.assertEqual(builtin.describe_value({"samples": FakeTensor(1, 16, 21, 60, 104)}),
+                         "LATENT(1, 16, 21, 60, 104)")
+        self.assertEqual(builtin.describe_value(None), "None")
+        self.assertEqual(builtin.describe_value([1, 2, 3]), "list[3]")
+
+
+class TestDiscoverI2VNodes(unittest.TestCase):
+    """이름을 모르는 i2v 노드도 모양으로 찾아내야 한다 (MiniMax 등 새 아키텍처)."""
+
+    def setUp(self):
+        self.mappings = fake_comfy.install()
+        self.addCleanup(fake_comfy.uninstall)
+
+    def add(self, name, required, optional=None, return_types=("LATENT",)):
+        node = type(name, (object,), {
+            "INPUT_TYPES": classmethod(lambda cls, r=required, o=optional: {
+                "required": dict(r), "optional": dict(o or {})}),
+            "RETURN_TYPES": tuple(return_types),
+            "FUNCTION": "run",
+            "run": lambda self, **kw: tuple("x" for _ in return_types),
+        })
+        self.mappings[name] = node
+        return node
+
+    def test_unknown_image_plus_vae_node_is_found(self):
+        self.add("MiniMaxH3ImageToVideo",
+                 {"positive": fake_comfy.ANY, "negative": fake_comfy.ANY,
+                  "vae": fake_comfy.ANY, "start_image": fake_comfy.ANY},
+                 return_types=("CONDITIONING", "CONDITIONING", "LATENT"))
+        self.assertIn("MiniMaxH3ImageToVideo", builtin.discover_i2v_nodes())
+
+    def test_known_nodes_are_excluded(self):
+        found = builtin.discover_i2v_nodes(("WanImageToVideo", "LTXVImgToVideo"))
+        self.assertNotIn("WanImageToVideo", found)
+        self.assertNotIn("LTXVImgToVideo", found)
+
+    def test_vae_encode_shaped_nodes_are_not_i2v(self):
+        self.add("VAEEncode", {"pixels": fake_comfy.ANY, "vae": fake_comfy.ANY})
+        self.assertNotIn("VAEEncode", builtin.discover_i2v_nodes())
+
+    def test_nodes_without_vae_are_not_i2v(self):
+        self.add("ImageScale", {"image": fake_comfy.ANY, "width": fake_comfy.INT, "height": fake_comfy.INT},
+                 return_types=("IMAGE",))
+        self.assertNotIn("ImageScale", builtin.discover_i2v_nodes())
+
+    def test_v3_node_without_return_types_is_found_by_conditioning_inputs(self):
+        node = self.add("NewArchImageToVideo",
+                        {"positive": fake_comfy.ANY, "negative": fake_comfy.ANY,
+                         "vae": fake_comfy.ANY, "image": fake_comfy.ANY})
+        delattr(node, "RETURN_TYPES")
+        self.assertIn("NewArchImageToVideo", builtin.discover_i2v_nodes())
+
+    def test_broken_input_types_do_not_crash_discovery(self):
+        def explode(cls):
+            raise RuntimeError("이 노드는 INPUT_TYPES 가 깨졌다")
+
+        self.mappings["BrokenNode"] = type("BrokenNode", (object,), {
+            "INPUT_TYPES": classmethod(explode), "RETURN_TYPES": ("LATENT",)})
+        self.assertNotIn("BrokenNode", builtin.discover_i2v_nodes())

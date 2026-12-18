@@ -541,3 +541,68 @@ class TestErrors(I2VTestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+ALL_KNOWN_I2V = ("WanImageToVideo", "WanFirstLastFrameToVideo", "LTXVImgToVideo",
+                 "HunyuanImageToVideo", "SVD_img2vid_Conditioning",
+                 "CosmosImageToVideoLatent")
+
+
+class TestUnknownArchitecture(I2VTestCase):
+    """이름을 모르는 i2v 노드(MiniMax 등)도 모양만 맞으면 auto 가 써야 한다."""
+
+    def add_minimax(self, mappings):
+        name = "MiniMaxH3ImageToVideo"
+        mappings[name] = type(name, (object,), {
+            "INPUT_TYPES": classmethod(lambda cls: {
+                "required": {"positive": fake_comfy.ANY, "negative": fake_comfy.ANY,
+                             "vae": fake_comfy.ANY, "width": fake_comfy.INT,
+                             "height": fake_comfy.INT, "length": fake_comfy.INT},
+                "optional": {"start_image": fake_comfy.ANY}}),
+            "RETURN_TYPES": ("CONDITIONING", "CONDITIONING", "LATENT"),
+            "FUNCTION": "run",
+            "run": lambda self, **kw: (fake_comfy.CALLS.append((name, kw))
+                                       or ("COND:mm_pos", "COND:mm_neg", "LATENT:mm")),
+        })
+        return name
+
+    def test_auto_falls_back_to_a_discovered_node(self):
+        mappings = fake_comfy.install(exclude=ALL_KNOWN_I2V)
+        name = self.add_minimax(mappings)
+        self.run_node()
+        self.assertTrue(fake_comfy.called(name))
+        self.assertEqual(self.only_call("KSampler")["latent_image"], "LATENT:mm")
+
+    def test_discovered_node_appears_in_the_dropdown(self):
+        mappings = fake_comfy.install()
+        name = self.add_minimax(mappings)
+        methods = YahwaImageToVideo.INPUT_TYPES()["required"]["i2v_method"][0]
+        self.assertIn(name, methods)
+        self.assertLess(methods.index("WanImageToVideo"), methods.index(name),
+                        "아는 노드가 먼저 와야 한다")
+
+    def test_known_nodes_still_win_over_discovered_ones(self):
+        mappings = fake_comfy.install()
+        name = self.add_minimax(mappings)
+        self.run_node(clip_type="wan")
+        self.assertTrue(fake_comfy.called("WanImageToVideo"))
+        self.assertFalse(fake_comfy.called(name))
+
+    def test_builtin_failure_is_reported_with_inputs_and_location(self):
+        # 실제 버그: 모델과 i2v 노드가 안 맞아 빌트인 안에서 ValueError 가 났는데
+        # ComfyUI 는 "자체 코드에서 버그" 라고만 해 원인을 알 수 없었다
+        mappings = fake_comfy.install()
+
+        def explode(self, **kwargs):
+            raise ValueError("too many values to unpack (expected 4)")
+
+        mappings["WanImageToVideo"].run = explode
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(clip_type="wan")
+        message = str(ctx.exception)
+        self.assertIn("WanImageToVideo", message)
+        self.assertIn("이미지 조건부(i2v)", message)
+        self.assertIn("too many values to unpack (expected 4)", message)
+        self.assertIn("test_i2v.py:", message)          # 어디서 터졌는지
+        self.assertIn("start_image=ndarray(1, 64, 48, 3)", message)  # 무엇을 넘겼는지
+        self.assertIn("i2v_method_override", message)   # 어떻게 하라는지

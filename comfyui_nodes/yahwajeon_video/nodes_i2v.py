@@ -102,7 +102,8 @@ class YahwaImageToVideo:
         vaes = _combo(builtin.model_list("vae"), _empty_marker("vae"))
         loras = [NONE] + builtin.model_list("loras")
         clip_visions = [NONE] + builtin.model_list("clip_vision")
-        methods = [AUTO] + builtin.available(KNOWN_I2V) + [TEXT_TO_VIDEO]
+        methods = ([AUTO] + builtin.available(KNOWN_I2V)
+                   + builtin.discover_i2v_nodes(KNOWN_I2V) + [TEXT_TO_VIDEO])
         checkpoints = [NONE] + builtin.model_list("checkpoints")
 
         return {
@@ -304,7 +305,8 @@ class YahwaImageToVideo:
         if i2v_method != AUTO:
             return i2v_method
 
-        installed = builtin.available(KNOWN_I2V)
+        # 아는 노드 먼저, 그다음 이름은 몰라도 모양이 i2v 인 노드
+        installed = builtin.available(KNOWN_I2V) + builtin.discover_i2v_nodes(KNOWN_I2V)
         if not installed:
             return TEXT_TO_VIDEO
         # SVD 체크포인트는 전용 노드 말고는 맞는 게 없다

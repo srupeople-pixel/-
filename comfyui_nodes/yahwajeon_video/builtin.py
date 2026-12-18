@@ -7,6 +7,8 @@ INPUT_TYPES 에 맞춰 자동으로 걸러 낸다. 그래서 새 아키텍처가
 """
 
 import importlib
+import os
+import traceback
 
 
 def _module(name):
@@ -101,7 +103,13 @@ def call_node(node_name, pool, purpose=""):
             "'%s' 노드에 필요한 입력 %s 을(를) 채울 수 없습니다%s."
             % (node_name, ", ".join(missing), " (%s)" % purpose if purpose else ""))
 
-    return node_cls, normalize_result(getattr(node_cls(), node_cls.FUNCTION)(**kwargs))
+    try:
+        raw = getattr(node_cls(), node_cls.FUNCTION)(**kwargs)
+    except Exception as exc:  # 빌트인 노드 안에서 터진 오류 — 어디서 왜인지 남긴다
+        if _passthrough(exc):
+            raise
+        raise RuntimeError(call_failure(node_name, purpose, kwargs, exc)) from exc
+    return node_cls, normalize_result(raw)
 
 
 def normalize_result(result):
@@ -195,3 +203,124 @@ def missing_inputs(node_name, pool):
         if widget_default(definition) is None:
             missing.append(name)
     return missing
+
+
+# ---- 빌트인 노드 실행 실패 진단 ------------------------------------------
+# ComfyUI 는 커스텀 노드 안에서 난 예외를 "자체 코드에서 버그가 발생했습니다" 로만
+# 보여 준다. 우리가 부른 빌트인 노드가 터진 거라면 어느 노드가, 어떤 입력으로,
+# 어느 파일 몇 번째 줄에서 터졌는지까지 메시지에 담아야 원인을 찾을 수 있다.
+
+_PASSTHROUGH_WORDS = ("Interrupt", "OutOfMemory", "OOM")
+
+
+def _passthrough(exc):
+    """ComfyUI 가 직접 처리하는 예외(실행 취소 / VRAM 부족)는 그대로 올려보낸다."""
+    name = type(exc).__name__
+    return any(word in name for word in _PASSTHROUGH_WORDS)
+
+
+def describe_value(value):
+    """오류 메시지에 넣을 값 요약. 텐서는 shape 까지 보여 준다."""
+    if value is None or isinstance(value, bool) or isinstance(value, (int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return repr(value if len(value) <= 40 else value[:37] + "...")
+    shape = getattr(value, "shape", None)
+    if shape is not None:
+        try:
+            return "%s%s" % (type(value).__name__, tuple(int(n) for n in shape))
+        except Exception:
+            return type(value).__name__
+    if isinstance(value, dict):
+        inner = getattr(value.get("samples"), "shape", None)
+        if inner is not None:
+            try:
+                return "LATENT%s" % (tuple(int(n) for n in inner),)
+            except Exception:
+                return "LATENT"
+        return "dict(%s)" % ", ".join(sorted(str(key) for key in value)[:6])
+    if isinstance(value, (list, tuple)):
+        return "%s[%d]" % (type(value).__name__, len(value))
+    return type(value).__name__
+
+
+def _origin(exc):
+    """예외가 실제로 터진 파일:줄 (함수). 스택이 없으면 빈 문자열."""
+    tb = getattr(exc, "__traceback__", None)
+    if tb is None:
+        return ""
+    try:
+        frames = traceback.extract_tb(tb)
+    except Exception:
+        return ""
+    if not frames:
+        return ""
+    last = frames[-1]
+    return "%s:%s (%s)" % (os.path.basename(last.filename), last.lineno, last.name)
+
+
+_MISMATCH_WORDS = ("unpack", "shape", "size", "dimension", "channel",
+                   "mat1", "mat2", "broadcast")
+
+
+def _mismatch_hint(text):
+    lowered = text.lower()
+    if not any(word in lowered for word in _MISMATCH_WORDS):
+        return ""
+    return ("\n  힌트: 모델 아키텍처와 이 노드가 서로 맞지 않을 때 이런 모양(shape) 오류가 "
+            "납니다. 모델 전용 i2v 노드가 있으면 i2v_method_override 에 그 이름을 적고, "
+            "VAE 와 텍스트 인코더도 같은 모델용인지 확인하세요.")
+
+
+def call_failure(node_name, purpose, kwargs, exc):
+    """빌트인 노드 실행 실패를 원인 추적이 가능한 메시지로 바꾼다."""
+    lines = ["'%s' 노드를 실행하다 오류가 났습니다%s."
+             % (node_name, " (%s)" % purpose if purpose else "")]
+    lines.append("  원인: %s: %s" % (type(exc).__name__, exc))
+    origin = _origin(exc)
+    if origin:
+        lines.append("  위치: %s" % origin)
+    if kwargs:
+        lines.append("  넘긴 입력: %s"
+                     % ", ".join("%s=%s" % (name, describe_value(value))
+                                 for name, value in sorted(kwargs.items())))
+    return "\n".join(lines) + _mismatch_hint(str(exc))
+
+
+# ---- 이름을 모르는 i2v 노드 찾아내기 --------------------------------------
+
+_IMAGE_INPUT_NAMES = ("start_image", "init_image", "image", "first_frame",
+                      "reference_image", "input_image", "ref_image")
+
+
+def _declared_inputs(node_cls):
+    try:
+        spec = node_cls.INPUT_TYPES() or {}
+    except Exception:
+        return set()
+    return set(spec.get("required", {}) or {}) | set(spec.get("optional", {}) or {})
+
+
+def discover_i2v_nodes(known=()):
+    """설치된 노드 중 '이미지 + VAE → LATENT' 모양인 것을 이름 없이 찾아낸다.
+
+    KNOWN_I2V 목록에 없는 새 아키텍처(MiniMax 등)도 auto 가 집어낼 수 있게 한다.
+    VAEEncode 처럼 pixels 를 받는 노드는 이미지 입력 이름이 달라 걸러진다.
+    """
+    known = set(known)
+    found = []
+    for name, node_cls in node_mappings().items():
+        if name in known:
+            continue
+        names = _declared_inputs(node_cls)
+        if "vae" not in names or not names.intersection(_IMAGE_INPUT_NAMES):
+            continue
+        types = tuple(getattr(node_cls, "RETURN_TYPES", ()) or ())
+        if types:
+            if "LATENT" not in types:
+                continue
+        elif not {"positive", "negative"}.issubset(names):
+            # RETURN_TYPES 가 없는 V3 노드는 conditioning 입력으로 확인한다
+            continue
+        found.append(name)
+    return sorted(found)
