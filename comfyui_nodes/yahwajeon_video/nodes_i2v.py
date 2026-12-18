@@ -102,8 +102,10 @@ class YahwaImageToVideo:
         vaes = _combo(builtin.model_list("vae"), _empty_marker("vae"))
         loras = [NONE] + builtin.model_list("loras")
         clip_visions = [NONE] + builtin.model_list("clip_vision")
-        methods = ([AUTO] + builtin.available(KNOWN_I2V)
-                   + builtin.discover_i2v_nodes(KNOWN_I2V) + [TEXT_TO_VIDEO])
+        # 여기서 전체 노드를 스캔하면 안 된다 — ComfyUI 는 UI 를 띄울 때마다
+        # INPUT_TYPES() 를 부르기 때문에 로딩이 멈춘다. 모르는 노드 탐지는
+        # 실행 시점(_choose_method)에서만 한다.
+        methods = [AUTO] + builtin.available(KNOWN_I2V) + [TEXT_TO_VIDEO]
         checkpoints = [NONE] + builtin.model_list("checkpoints")
 
         return {

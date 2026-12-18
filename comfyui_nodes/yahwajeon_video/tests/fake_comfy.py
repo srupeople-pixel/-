@@ -13,6 +13,8 @@ CALLS = []
 
 def reset():
     del CALLS[:]
+    from yahwajeon_video import builtin
+    builtin._DISCOVER_CACHE.clear()  # 가짜 노드 목록이 테스트마다 바뀐다
 
 
 def calls_of(name):

@@ -573,13 +573,24 @@ class TestUnknownArchitecture(I2VTestCase):
         self.assertTrue(fake_comfy.called(name))
         self.assertEqual(self.only_call("KSampler")["latent_image"], "LATENT:mm")
 
-    def test_discovered_node_appears_in_the_dropdown(self):
+    def test_dropdown_does_not_scan_every_installed_node(self):
+        # 실제 버그: 드롭다운을 만들 때 전체 노드의 INPUT_TYPES() 를 호출했더니
+        # ComfyUI 가 UI 를 띄울 때마다 그걸 돌려 로딩이 멈췄다
         mappings = fake_comfy.install()
         name = self.add_minimax(mappings)
+        asked = []
+        for node_name, node_cls in list(mappings.items()):
+            original = node_cls.INPUT_TYPES
+
+            def spy(cls, _name=node_name, _original=original):
+                asked.append(_name)
+                return _original()
+
+            node_cls.INPUT_TYPES = classmethod(spy)
+
         methods = YahwaImageToVideo.INPUT_TYPES()["required"]["i2v_method"][0]
-        self.assertIn(name, methods)
-        self.assertLess(methods.index("WanImageToVideo"), methods.index(name),
-                        "아는 노드가 먼저 와야 한다")
+        self.assertNotIn(name, methods)  # 모르는 노드는 override 로 쓴다
+        self.assertEqual(asked, [], "드롭다운이 남의 노드 INPUT_TYPES 를 불렀다")
 
     def test_known_nodes_still_win_over_discovered_ones(self):
         mappings = fake_comfy.install()

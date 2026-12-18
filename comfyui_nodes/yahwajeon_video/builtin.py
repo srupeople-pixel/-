@@ -296,9 +296,10 @@ _IMAGE_INPUT_NAMES = ("start_image", "init_image", "image", "first_frame",
 def _declared_inputs(node_cls):
     try:
         spec = node_cls.INPUT_TYPES() or {}
-    except Exception:
+        return set(spec.get("required", {}) or {}) | set(spec.get("optional", {}) or {})
+    except BaseException:
+        # 남의 커스텀 노드가 INPUT_TYPES 에서 뭘 하든 우리까지 죽으면 안 된다
         return set()
-    return set(spec.get("required", {}) or {}) | set(spec.get("optional", {}) or {})
 
 
 def discover_i2v_nodes(known=()):
@@ -307,11 +308,23 @@ def discover_i2v_nodes(known=()):
     KNOWN_I2V 목록에 없는 새 아키텍처(MiniMax 등)도 auto 가 집어낼 수 있게 한다.
     VAEEncode 처럼 pixels 를 받는 노드는 이미지 입력 이름이 달라 걸러진다.
     """
+    mappings = node_mappings()
+    cache_key = (id(mappings), len(mappings))
+    cached = _DISCOVER_CACHE.get(cache_key)
+    if cached is None:
+        cached = _discover_all(mappings)
+        _DISCOVER_CACHE.clear()  # 노드 목록이 바뀌면 이전 결과는 버린다
+        _DISCOVER_CACHE[cache_key] = cached
     known = set(known)
+    return [name for name in cached if name not in known]
+
+
+_DISCOVER_CACHE = {}
+
+
+def _discover_all(mappings):
     found = []
-    for name, node_cls in node_mappings().items():
-        if name in known:
-            continue
+    for name, node_cls in list(mappings.items()):  # 순회 중 변경돼도 안전하게
         names = _declared_inputs(node_cls)
         if "vae" not in names or not names.intersection(_IMAGE_INPUT_NAMES):
             continue
