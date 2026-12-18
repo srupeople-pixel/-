@@ -86,6 +86,12 @@ SOURCE_CHECKPOINT = "checkpoint (통합 체크포인트)"
 SOURCE_CHECKPOINT_SVD = "checkpoint_svd (SVD 전용, 텍스트 인코더 없음)"
 MODEL_SOURCES = (SOURCE_DIFFUSION, SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD)
 
+# 그림 생성 단계 — SVD 는 텍스트 인코더가 없어 그림을 못 만든다
+IMAGE_STAGE_SOURCES = (SOURCE_DIFFUSION, SOURCE_CHECKPOINT)
+TARGET_FIRST_FRAME = "first_frame (이 그림이 1번 프레임, FL2VA)"
+TARGET_REFERENCE = "reference_image (생김새만 참고, Ref2VA)"
+IMAGE_TARGETS = (TARGET_FIRST_FRAME, TARGET_REFERENCE)
+
 CHECKPOINT_LOADERS = {
     SOURCE_CHECKPOINT: "CheckpointLoaderSimple",
     SOURCE_CHECKPOINT_SVD: "ImageOnlyCheckpointLoader",
@@ -175,6 +181,33 @@ class YahwaImageToVideo:
                 "clip": ("CLIP", {"tooltip": "연결하면 clip_name 대신 이걸 쓴다"}),
                 "vae": ("VAE", {"tooltip": "연결하면 vae_name 대신 이걸 쓴다"}),
                 "clip_vision": ("CLIP_VISION", {"tooltip": "연결하면 clip_vision_name 대신 이걸 쓴다"}),
+                # ---- 그림 생성 단계 (Moss 등으로 첫 프레임/참조를 직접 만든다) ----
+                "image_model_source": (list(IMAGE_STAGE_SOURCES),
+                                       {"default": SOURCE_DIFFUSION,
+                                        "tooltip": "그림 모델이 통합 체크포인트면 checkpoint 로"}),
+                "image_ckpt_name": ([NONE] + builtin.model_list("checkpoints"),
+                                    {"tooltip": "그림용 통합 체크포인트 (Moss 병합본 등). "
+                                                "이걸 고르면 그림 생성 단계가 켜진다"}),
+                "image_unet_name": ([NONE] + builtin.model_list("diffusion_models", "unet"),
+                                    {"tooltip": "그림용 확산 모델. 이걸 고르면 그림 생성 "
+                                                "단계가 켜지고, 결과가 아래 image_target 으로 간다"}),
+                "image_clip_name": ([NONE] + builtin.model_list("text_encoders", "clip"),
+                                    {"tooltip": "그림용 텍스트 인코더 (Moss 는 Qwen3.5-9B)"}),
+                "image_clip_type": (builtin.clip_types(),
+                                    {"tooltip": "그림 모델용 CLIP 타입 (Moss 는 moss_image)"}),
+                "image_vae_name": ([NONE] + builtin.model_list("vae"),
+                                   {"tooltip": "그림용 VAE (Moss 는 flux2-vae)"}),
+                "image_prompt": ("STRING", {"default": "", "multiline": True,
+                                            "tooltip": "비우면 위 prompt 를 그대로 쓴다"}),
+                "image_steps": ("INT", {"default": 25, "min": 1, "max": 1000}),
+                "image_cfg": ("FLOAT", {"default": 3.0, "min": 0.0, "max": 100.0, "step": 0.1}),
+                "image_target": (list(IMAGE_TARGETS), {
+                    "default": TARGET_FIRST_FRAME,
+                    "tooltip": "만든 그림을 첫 프레임으로 쓸지(FL2VA), "
+                               "참조로 쓸지(Ref2VA)"}),
+                "image_model": ("MODEL", {"tooltip": "외부 로더를 쓸 때. image_unet_name 대신"}),
+                "image_clip": ("CLIP",),
+                "image_vae": ("VAE",),
                 "reference_image": ("IMAGE", {
                     "tooltip": "참조(Ref2VA)용. 첫 프레임이 아니라 '이런 인물/느낌으로' 라는 "
                                "참고 자료다. 참조 입력이 있는 노드에만 전달된다"}),
@@ -205,8 +238,8 @@ class YahwaImageToVideo:
             },
         }
 
-    RETURN_TYPES = ("VIDEO", "IMAGE", "LATENT")
-    RETURN_NAMES = ("VIDEO", "frames", "latent")
+    RETURN_TYPES = ("VIDEO", "IMAGE", "LATENT", "IMAGE")
+    RETURN_NAMES = ("VIDEO", "frames", "latent", "generated_image")
     FUNCTION = "generate"
     CATEGORY = CATEGORY
 
@@ -393,6 +426,58 @@ class YahwaImageToVideo:
             "전용 노드가 있으면 i2v_method_override 에 그 이름을 적으세요."
             % ("; ".join(blocked) if blocked else "설치된 i2v 노드 없음"))
 
+    # ---- 그림 생성 단계 --------------------------------------------------
+
+    @staticmethod
+    def _image_stage_on(source, ckpt_name, unet_name, ext_model):
+        """그림 모델을 실제로 골랐을 때만 켠다."""
+        if ext_model is not None:
+            return True
+        chosen = ckpt_name if source == SOURCE_CHECKPOINT else unet_name
+        return bool(chosen) and chosen != NONE and not _is_empty_marker(chosen)
+
+    @staticmethod
+    def _snap16(value):
+        """MOSS 계열은 가로세로가 16 의 배수여야 한다."""
+        return max(16, int(value) // 16 * 16)
+
+    def _generate_image(self, source, ckpt_name, unet_name, weight_dtype, clip_name,
+                        clip_type, vae_name, prompt, negative_prompt, width, height,
+                        first_frame, steps, cfg, sampler_name, scheduler, noise_seed,
+                        ext_model, ext_clip, ext_vae):
+        """그림 모델로 한 장 뽑아 IMAGE 로 돌려준다 (Moss → 첫 프레임/참조)."""
+        model, clip, vae, _ = self._load_models(
+            source, ckpt_name, unet_name, weight_dtype, clip_name, NONE,
+            clip_type, vae_name, False, False,
+            ext_model=ext_model, ext_clip=ext_clip, ext_vae=ext_vae)
+        self._check_vae_matches_model(model, vae)
+        if clip is None:
+            raise RuntimeError(
+                "그림을 만들려면 텍스트 인코더가 필요합니다. image_clip_name 을 고르거나 "
+                "(Moss 는 Qwen3.5-9B, image_clip_type 은 moss_image) "
+                "통합 체크포인트를 image_ckpt_name 에 넣으세요.")
+
+        arch, _, _ = builtin.model_info(model)
+        size_width, size_height = self._resolve_size(width, height, first_frame)
+        size_width, size_height = self._snap16(size_width), self._snap16(size_height)
+
+        positive = self._encode_text(clip, prompt)
+        negative = self._encode_text(clip, negative_prompt)
+        latent = self._empty_latent(
+            {"width": size_width, "height": size_height, "length": 1, "batch_size": 1},
+            arch, "그림용 빈 latent 생성")
+
+        _, out = builtin.call_node(
+            "KSampler",
+            {"model": model, "seed": noise_seed, "noise_seed": noise_seed, "steps": steps,
+             "cfg": cfg, "sampler_name": sampler_name, "scheduler": scheduler,
+             "positive": positive, "negative": negative, "latent_image": latent,
+             "denoise": 1.0},
+            "그림 샘플링")
+        _, out = builtin.call_node("VAEDecode", {"samples": out[0], "vae": vae},
+                                   "그림 VAE 디코딩")
+        return out[0]
+
     @staticmethod
     def _reference_pool(method, references):
         """참조 이미지를 그 노드가 선언한 '참조' 입력에 순서대로 꽂는다.
@@ -510,9 +595,21 @@ class YahwaImageToVideo:
                          "전용 노드 이름을 i2v_method_override 에 적으세요.")
         raise RuntimeError("\n".join(lines))
 
-    def _empty_latent(self, pool):
-        for name in builtin.available(KNOWN_EMPTY_LATENT):
-            node_cls, out = builtin.call_node(name, pool, "빈 latent 생성")
+    @staticmethod
+    def _empty_latent_candidates(arch):
+        """모델 전용 빈 latent 노드를 먼저 — 채널 수와 패킹이 모델마다 다르다."""
+        known = builtin.available(KNOWN_EMPTY_LATENT)
+        tokens = builtin.arch_tokens(arch)
+        if not tokens:
+            return known
+        pool = known + builtin.discover_empty_latent_nodes(KNOWN_EMPTY_LATENT)
+        matched = [name for name in pool
+                   if any(token in name.lower() for token in tokens)]
+        return matched + [name for name in known if name not in matched]
+
+    def _empty_latent(self, pool, arch=None, purpose="빈 latent 생성"):
+        for name in self._empty_latent_candidates(arch):
+            node_cls, out = builtin.call_node(name, pool, purpose)
             latents = builtin.outputs_by_type(node_cls, out, "LATENT")
             if latents:
                 return latents[0]
@@ -557,11 +654,32 @@ class YahwaImageToVideo:
                  i2v_method_override="", translate_prompt="off", translate_glossary="",
                  ckpt_name=NONE, override_vae=False, override_clip=False,
                  model=None, clip=None, vae=None, clip_vision=None,
-                 reference_image=None, reference_image2=None, reference_image3=None):
+                 reference_image=None, reference_image2=None, reference_image3=None,
+                 image_model_source=SOURCE_DIFFUSION, image_ckpt_name=NONE,
+                 image_unet_name=NONE, image_clip_name=NONE, image_clip_type=None,
+                 image_vae_name=NONE, image_prompt="", image_steps=25, image_cfg=3.0,
+                 image_target=TARGET_FIRST_FRAME,
+                 image_model=None, image_clip=None, image_vae=None):
 
         prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
         negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
                                                 translate_glossary)
+
+        generated = None
+        if self._image_stage_on(image_model_source, image_ckpt_name,
+                                image_unet_name, image_model):
+            generated = self._generate_image(
+                image_model_source, image_ckpt_name, image_unet_name, weight_dtype,
+                image_clip_name, image_clip_type or clip_type, image_vae_name,
+                self._maybe_translate(image_prompt, translate_prompt, translate_glossary)
+                or prompt,
+                negative_prompt, width, height, first_frame,
+                image_steps, image_cfg, sampler_name, scheduler, noise_seed,
+                image_model, image_clip, image_vae)
+            if image_target == TARGET_REFERENCE:
+                reference_image = reference_image or generated
+            else:
+                first_frame = generated
 
         width, height = self._resolve_size(width, height, first_frame)
         length = self._resolve_length(duration, fps, snap_length_4n1)
@@ -629,7 +747,8 @@ class YahwaImageToVideo:
         _, out = builtin.call_node("VAEDecode", {"samples": sampled, "vae": vae}, "VAE 디코딩")
         frames = out[0]
 
-        return (compat.make_video(frames, fps), frames, sampled)
+        return (compat.make_video(frames, fps), frames, sampled,
+                generated if generated is not None else frames)
 
     @staticmethod
     def _maybe_translate(text, provider, glossary):

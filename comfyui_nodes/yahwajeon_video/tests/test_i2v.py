@@ -15,7 +15,8 @@ sys.path.insert(0, HERE)
 
 import fake_comfy  # noqa: E402
 from yahwajeon_video.nodes_i2v import (  # noqa: E402
-    SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD, SOURCE_DIFFUSION, TEXT_TO_VIDEO,
+    SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD, SOURCE_DIFFUSION,
+    TARGET_FIRST_FRAME, TARGET_REFERENCE, TEXT_TO_VIDEO,
     YahwaImageToVideo, _empty_marker,
 )
 
@@ -121,11 +122,12 @@ class TestLengthAndSize(I2VTestCase):
 
 class TestPipeline(I2VTestCase):
     def test_wan_image_to_video_end_to_end(self):
-        video, frames, latent = self.run_node()
+        video, frames, latent, generated = self.run_node()
 
         self.assertIsNone(video)  # 가짜 환경엔 VIDEO API 가 없다 → None 으로 안전하게
         self.assertEqual(frames, "IMAGE:decoded")
         self.assertEqual(latent, "LATENT:sampled")
+        self.assertEqual(generated, "IMAGE:decoded")  # 그림 단계를 안 쓰면 프레임 그대로
 
         self.assertEqual(self.only_call("UNETLoader")["unet_name"], "wan2.1_i2v_14B.safetensors")
         self.assertEqual(self.only_call("VAELoader")["vae_name"], "wan_2.1_vae.safetensors")
@@ -880,3 +882,86 @@ class TestReferenceImages(I2VTestCase):
         message = str(ctx.exception)
         self.assertIn("MiniMaxH3ReferenceToVideo", message)
         self.assertIn("reference_image", message)  # 무엇이 없는지
+
+
+MOSS_ARGS = dict(
+    image_unet_name="moss_image_sft.safetensors",
+    image_clip_name="qwen3.5_9b.safetensors",
+    image_clip_type="moss_image",
+    image_vae_name="flux2-vae.safetensors",
+)
+
+
+class TestImageStage(I2VTestCase):
+    """Moss 로 그림을 뽑아 그대로 영상 단계에 넘기는 '한방' 경로."""
+
+    def setUp(self):
+        super().setUp()
+        fake_comfy.add_moss(self.mappings)
+
+    def test_off_by_default(self):
+        self.run_node()
+        self.assertEqual(len(fake_comfy.calls_of("KSampler")), 1, "샘플링은 영상 한 번만")
+        self.assertFalse(fake_comfy.called("EmptyMossImageLatent"))
+
+    def test_generated_image_becomes_the_first_frame(self):
+        video, frames, latent, generated = self.run_node(
+            first_frame=None, width=672, height=512, **MOSS_ARGS)
+        self.assertEqual(generated, "IMAGE:decoded")
+        self.assertEqual(self.only_call("WanImageToVideo")["start_image"], "IMAGE:decoded")
+        self.assertEqual(len(fake_comfy.calls_of("KSampler")), 2, "그림 + 영상")
+
+    def test_generated_image_can_go_to_the_reference_slot(self):
+        fake_comfy.add_minimax_ref(self.mappings)
+        self.run_node(width=672, height=512,
+                      i2v_method="MiniMaxH3ReferenceToVideo",
+                      image_target=TARGET_REFERENCE, **MOSS_ARGS)
+        call = self.only_call("MiniMaxH3ReferenceToVideo")
+        self.assertEqual(call["reference_image"], "IMAGE:decoded")
+        self.assertIs(call.get("start_image"), None)  # 첫 프레임으로는 안 쓴다
+
+    def test_image_stage_uses_its_own_model_clip_vae(self):
+        self.run_node(width=672, height=512, **MOSS_ARGS)
+        unets = [call["unet_name"] for call in fake_comfy.calls_of("UNETLoader")]
+        self.assertIn("moss_image_sft.safetensors", unets)
+        self.assertIn("wan2.1_i2v_14B.safetensors", unets)  # 영상 모델은 그대로
+        self.assertIn("moss_image", [c["type"] for c in fake_comfy.calls_of("CLIPLoader")])
+
+    def test_image_stage_uses_its_own_steps_and_cfg(self):
+        self.run_node(width=672, height=512, image_steps=25, image_cfg=3.0,
+                      steps=4, cfg=1.0, **MOSS_ARGS)
+        samplers = fake_comfy.calls_of("KSampler")
+        self.assertEqual((samplers[0]["steps"], samplers[0]["cfg"]), (25, 3.0))
+        self.assertEqual((samplers[1]["steps"], samplers[1]["cfg"]), (4, 1.0))
+
+    def test_model_specific_empty_latent_node_is_preferred(self):
+        self.run_node(width=672, height=512,
+                      image_model=fake_model("MossImage", 128, 2),
+                      image_vae=fake_vae(128, 2, downscale=16),
+                      image_clip="CLIP:moss")
+        self.assertTrue(fake_comfy.called("EmptyMossImageLatent"))
+
+    def test_size_is_snapped_to_16(self):
+        self.run_node(width=670, height=510, **MOSS_ARGS)
+        call = self.only_call("EmptyHunyuanLatentVideo")
+        self.assertEqual((call["width"], call["height"]), (656, 496))
+
+    def test_checkpoint_merge_works_as_the_image_model(self):
+        self.run_node(width=672, height=512,
+                      image_model_source=SOURCE_CHECKPOINT,
+                      image_ckpt_name="ltx-2.5-merge.safetensors")
+        self.assertEqual(self.only_call("CheckpointLoaderSimple")["ckpt_name"],
+                         "ltx-2.5-merge.safetensors")
+        self.assertEqual(len(fake_comfy.calls_of("KSampler")), 2)
+
+    def test_image_prompt_falls_back_to_the_main_prompt(self):
+        self.run_node(width=672, height=512, prompt="a cat", image_prompt="", **MOSS_ARGS)
+        texts = [call["text"] for call in fake_comfy.calls_of("CLIPTextEncode")]
+        self.assertEqual(texts.count("a cat"), 2)  # 그림용 + 영상용
+
+    def test_image_prompt_overrides_when_given(self):
+        self.run_node(width=672, height=512, prompt="a cat",
+                      image_prompt="a dog portrait", **MOSS_ARGS)
+        texts = [call["text"] for call in fake_comfy.calls_of("CLIPTextEncode")]
+        self.assertIn("a dog portrait", texts)
+        self.assertIn("a cat", texts)

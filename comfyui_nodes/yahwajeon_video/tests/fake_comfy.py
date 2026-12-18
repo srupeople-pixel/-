@@ -15,6 +15,7 @@ def reset():
     del CALLS[:]
     from yahwajeon_video import builtin
     builtin._DISCOVER_CACHE.clear()  # 가짜 노드 목록이 테스트마다 바뀐다
+    builtin._EMPTY_LATENT_CACHE.clear()
 
 
 def calls_of(name):
@@ -229,4 +230,14 @@ def add_minimax_ref(mappings):
         {"reference_image_2": IMAGE_IN, "reference_image_3": IMAGE_IN},
         return_types=("CONDITIONING", "CONDITIONING", "LATENT"),
         outputs=lambda kw: ("COND:ref_pos", "COND:ref_neg", "LATENT:ref2va"))
+    return mappings
+
+
+def add_moss(mappings):
+    """Moss 계열 그림 모델용 가짜 노드 — 전용 빈 latent 노드를 갖는다."""
+    mappings["EmptyMossImageLatent"] = _make_node(
+        "EmptyMossImageLatent",
+        {"width": INT, "height": INT, "batch_size": INT},
+        return_types=("LATENT",),
+        outputs=lambda kw: ("LATENT:moss_empty",))
     return mappings

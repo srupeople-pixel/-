@@ -75,6 +75,29 @@ Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대�
 일부만 연결해도 된다 — 연결 안 된 것만 드롭다운에서 불러온다.
 전용 로더가 따로 있는 모델이나, 로더 뒤에 패치 노드를 끼워야 하는 경우에 쓴다.
 
+#### 그림 생성 단계 — 한 노드에서 그림까지 (선택)
+
+영상 모델과 **별도의 그림 모델**(Moss 등)을 같은 노드에 물려, 첫 프레임이나 참조
+이미지를 그 자리에서 만들어 쓸 수 있다. `image_unet_name`이나 `image_ckpt_name`을
+고르면 켜지고, 아무것도 안 고르면 이 단계는 통째로 건너뛴다.
+
+| 입력 | 설명 |
+|---|---|
+| `image_model_source` | 그림 모델이 분리형인지 통합 체크포인트인지 |
+| `image_ckpt_name` / `image_unet_name` | 그림 모델. 둘 중 하나를 고르면 단계가 켜진다 |
+| `image_clip_name`, `image_clip_type` | 그림용 텍스트 인코더 (Moss는 Qwen3.5-9B / `moss_image`) |
+| `image_vae_name` | 그림용 VAE (Moss는 `flux2-vae`) |
+| `image_prompt` | 비우면 위 `prompt`를 그대로 쓴다 |
+| `image_steps`, `image_cfg` | 그림 단계 전용 (Moss 권장 25 / 3.0) |
+| `image_target` | 만든 그림을 **첫 프레임**으로 쓸지(FL2VA) **참조**로 쓸지(Ref2VA) |
+| `image_model`, `image_clip`, `image_vae` | 외부 로더를 쓸 때의 소켓 입력 |
+
+출력 `generated_image`로 만든 그림을 바로 확인할 수 있다 (단계를 안 쓰면 프레임과 동일).
+
+빈 latent 노드는 모델마다 채널 수와 패킹이 달라서, **아키텍처 이름이 겹치는
+전용 노드를 먼저** 찾아 쓰고 (`MossImage` → `EmptyMossImageLatent` 류) 없으면
+알려진 목록으로 떨어진다. 그림 크기는 16의 배수로 스냅한다 (MOSS 계열 요구사항).
+
 #### 나머지 입력
 
 | 입력 | 설명 |

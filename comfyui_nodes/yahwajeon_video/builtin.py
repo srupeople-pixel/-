@@ -450,3 +450,39 @@ def arch_tokens(arch):
     words = re.findall(r"[A-Z]+(?![a-z])|[A-Z][a-z]+|[a-z]+", arch)
     return {word.lower() for word in words
             if len(word) >= 3 and word.lower() not in _GENERIC_ARCH_WORDS}
+
+
+def discover_empty_latent_nodes(known=()):
+    """width/height 만 받아 LATENT 를 만드는 노드 (이미지/영상 입력 없음).
+
+    모델마다 빈 latent 노드가 달라서(채널 수·패킹이 다름) 이름을 박아 둘 수 없다.
+    """
+    mappings = node_mappings()
+    cache_key = (id(mappings), len(mappings))
+    cached = _EMPTY_LATENT_CACHE.get(cache_key)
+    if cached is None:
+        cached = _discover_empty_latents(mappings)
+        _EMPTY_LATENT_CACHE.clear()
+        _EMPTY_LATENT_CACHE[cache_key] = cached
+    known = set(known)
+    return [name for name in cached if name not in known]
+
+
+_EMPTY_LATENT_CACHE = {}
+
+
+def _discover_empty_latents(mappings):
+    found = []
+    for name, node_cls in list(mappings.items()):
+        types = tuple(getattr(node_cls, "RETURN_TYPES", ()) or ())
+        if types != ("LATENT",):
+            continue
+        names = _declared_inputs(node_cls)
+        if "width" not in names or "height" not in names:
+            continue
+        # 이미지나 VAE 를 받는 건 빈 latent 노드가 아니라 조건부 노드다
+        if "vae" in names or any("image" in n or "frame" in n or "pixels" in n
+                                 for n in names):
+            continue
+        found.append(name)
+    return sorted(found)
