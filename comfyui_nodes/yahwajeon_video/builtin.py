@@ -29,6 +29,13 @@ def get_node(name):
     return node_mappings().get(name)
 
 
+def comfyui_version():
+    """설치된 ComfyUI 버전. 못 읽으면 None."""
+    module = _module("comfyui_version")
+    version = getattr(module, "__version__", None) if module else None
+    return version if isinstance(version, str) else None
+
+
 def available(names):
     """주어진 이름들 중 실제로 설치돼 있는 것만 순서대로."""
     mappings = node_mappings()
@@ -76,9 +83,7 @@ def call_node(node_name, pool, purpose=""):
     """빌트인 노드를 pool 에서 맞는 인자만 골라 호출하고 (클래스, 결과튜플) 반환."""
     node_cls = get_node(node_name)
     if node_cls is None:
-        raise RuntimeError(
-            "ComfyUI 노드 '%s' 를 찾을 수 없습니다%s. ComfyUI 를 최신 버전으로 "
-            "업데이트하거나 다른 방식을 고르세요." % (node_name, " (%s)" % purpose if purpose else ""))
+        raise RuntimeError(missing_node_message(node_name, purpose))
 
     spec = node_cls.INPUT_TYPES() or {}
     required = spec.get("required", {}) or {}
@@ -138,6 +143,21 @@ def normalize_result(result):
     if isinstance(result, list):
         return tuple(result)
     return (result,)
+
+
+def missing_node_message(node_name, purpose="", alternatives=()):
+    """설치 안 된 노드를 불렀을 때 — 버전과 대안을 같이 알려 준다."""
+    lines = ["ComfyUI 노드 '%s' 를 찾을 수 없습니다%s."
+             % (node_name, " (%s)" % purpose if purpose else "")]
+    version = comfyui_version()
+    if version:
+        lines.append("  지금 설치된 ComfyUI 버전: %s" % version)
+    installed = [name for name in alternatives if get_node(name)]
+    if installed:
+        lines.append("  지금 쓸 수 있는 것: %s" % ", ".join(installed))
+    lines.append("  ComfyUI 를 최신 버전으로 업데이트하거나, 그 노드가 든 노드 팩을 "
+                 "설치하거나, 위 목록에서 고르세요.")
+    return "\n".join(lines)
 
 
 def _looks_like_latent(value):

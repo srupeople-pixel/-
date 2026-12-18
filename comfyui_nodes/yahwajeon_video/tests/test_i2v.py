@@ -1006,3 +1006,35 @@ class TestAudioStage(I2VTestCase):
                                           audio_vae_name="wan_2.1_vae.safetensors")
         self.assertIsNone(audio)
         self.assertFalse(fake_comfy.called("VAEDecodeAudio"))
+
+
+class TestMissingNodeMessage(I2VTestCase):
+    """설치 안 된 노드를 고르면 버전과 대안을 같이 알려줘야 한다."""
+
+    def test_explicit_method_that_is_not_installed(self):
+        fake_comfy.install(exclude=("MiniMaxH3ImageToVideo",))
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(i2v_method="MiniMaxH3ImageToVideo")
+        message = str(ctx.exception)
+        self.assertIn("MiniMaxH3ImageToVideo", message)
+        self.assertIn("찾을 수 없습니다", message)
+        self.assertIn("WanImageToVideo", message)  # 지금 쓸 수 있는 것
+        self.assertFalse(fake_comfy.called("UNETLoader"), "모델부터 불러오면 안 된다")
+
+    def test_override_that_is_not_installed(self):
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(i2v_method_override="SomePackNodeThatIsNotHere")
+        message = str(ctx.exception)
+        self.assertIn("SomePackNodeThatIsNotHere", message)
+        self.assertIn("i2v_method_override", message)
+
+    def test_version_is_reported_when_available(self):
+        import sys
+        import types
+        module = types.ModuleType("comfyui_version")
+        module.__version__ = "0.3.99"
+        sys.modules["comfyui_version"] = module
+        self.addCleanup(lambda: sys.modules.pop("comfyui_version", None))
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(i2v_method_override="NotInstalled")
+        self.assertIn("0.3.99", str(ctx.exception))

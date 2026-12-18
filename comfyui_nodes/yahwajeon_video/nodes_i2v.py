@@ -353,6 +353,17 @@ class YahwaImageToVideo:
                                         1 if clip is not None else None)
         return (models[0] if models else model), (clips[0] if clips else clip)
 
+    @staticmethod
+    def _require_method_installed(i2v_method, override):
+        """직접 고른 i2v 노드가 설치돼 있는지 먼저 확인한다."""
+        name = (override or "").strip()
+        tail = " — i2v_method_override" if name else ""
+        if not name and i2v_method not in (AUTO, TEXT_TO_VIDEO):
+            name = i2v_method
+        if name and builtin.get_node(name) is None:
+            raise RuntimeError(builtin.missing_node_message(
+                name, "이미지 조건부(i2v)" + tail, KNOWN_I2V))
+
     def _decode_audio(self, audio_latents, audio_vae, audio_vae_name):
         """i2v 노드가 오디오 latent 를 같이 줬으면 오디오 VAE 로 디코딩한다.
 
@@ -402,10 +413,17 @@ class YahwaImageToVideo:
                        references=()):
         """auto 는 '설치돼 있고, 지금 가진 입력으로 실제 실행 가능한' 노드를 고른다."""
         if override:
-            return override.strip()
+            name = override.strip()
+            if builtin.get_node(name) is None:
+                raise RuntimeError(builtin.missing_node_message(
+                    name, "이미지 조건부(i2v) — i2v_method_override", KNOWN_I2V))
+            return name
         if i2v_method == TEXT_TO_VIDEO or not has_image:
             return TEXT_TO_VIDEO
         if i2v_method != AUTO:
+            if builtin.get_node(i2v_method) is None:
+                raise RuntimeError(builtin.missing_node_message(
+                    i2v_method, "이미지 조건부(i2v)", KNOWN_I2V))
             return i2v_method
 
         if model is not None:
@@ -695,6 +713,9 @@ class YahwaImageToVideo:
                  image_target=TARGET_FIRST_FRAME,
                  image_model=None, image_clip=None, image_vae=None,
                  audio_vae_name=NONE, audio_vae=None):
+
+        # 모델을 수 GB 불러오기 전에, 고른 i2v 노드가 있기는 한지부터 본다
+        self._require_method_installed(i2v_method, i2v_method_override)
 
         prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
         negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
