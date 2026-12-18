@@ -3,6 +3,7 @@
 ComfyUI/custom_nodes/ 아래에 이 폴더를 두면 '야화전/동영상' 카테고리에 노드가 뜬다.
 """
 
+import os
 import traceback
 
 from .nodes_frames import (
@@ -78,5 +79,9 @@ def _self_check():
 
 
 _self_check()
+
+# 로드됐는지 한눈에 보이게 — 이 줄이 ComfyUI 시작 로그에 없으면 팩이 안 올라온 것이다
+print("[야화전] 노드 팩 로드 완료 — 노드 %d개 (%s)"
+      % (len(NODE_CLASS_MAPPINGS), os.path.dirname(os.path.abspath(__file__))))
 
 __all__ = ["NODE_CLASS_MAPPINGS", "NODE_DISPLAY_NAME_MAPPINGS"]
