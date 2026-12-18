@@ -86,6 +86,7 @@ Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대�
 | `vae_name`, `clip_vision_name` | VAE / CLIP Vision (WAN·SVD 계열 i2v에 필요) |
 | `lora_name`, `lora_strength` | 선택. `none`이거나 강도 0이면 건너뜀 |
 | `first_frame`, `last_frame` | 둘 다 선택. 끝 프레임을 주면 first↔last 보간 노드로 자동 전환 |
+| `reference_image`~`3` | 선택. 참조(Ref2VA)용 — 첫 프레임이 아니라 "이런 인물/느낌으로"라는 참고 자료 |
 | `duration`, `fps`, `snap_length_4n1` | 프레임 수 = duration × fps, 4n+1로 스냅 |
 | `width`, `height` | 0이면 `first_frame` 크기를 그대로 사용 |
 | `i2v_method` | `auto` + **설치돼 있는** i2v 노드 목록 + text_to_video |
@@ -113,6 +114,12 @@ Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대�
 
 `clip_type`은 아키텍처를 못 읽을 때의 보조 수단일 뿐이다.
 추정이 틀리면 드롭다운에서 직접 고르면 된다.
+
+**참조 이미지(Ref2VA)**는 노드마다 입력 이름이 제각각이라
+(`reference_image`, `reference_image_2`, `ref_images` ...) 그 노드가 선언한 IMAGE
+입력 중 이름에 `ref`가 든 것을 찾아 순서대로 꽂는다. 참조 입력이 없는 노드
+(FL2VA 계열)에는 아무것도 넘기지 않는다. 참조가 **필수**인 노드는 참조를 연결해야
+`auto` 후보가 된다.
 
 모르는 노드는 **아키텍처 이름이 겹칠 때만** `auto` 후보가 된다
 (`MiniMaxH3` ↔ `MiniMaxH3ImageToVideo`). 모양만 i2v인 아무 노드나 집으면

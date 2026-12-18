@@ -214,3 +214,19 @@ def add_minimax_h3(mappings):
         return_types=("CONDITIONING", "CONDITIONING", "LATENT"),
         outputs=lambda kw: ("COND:mm_pos", "COND:mm_neg", "LATENT:minimax"))
     return mappings
+
+
+IMAGE_IN = ("IMAGE",)
+
+
+def add_minimax_ref(mappings):
+    """MiniMax H3 Ref2VA 노드 — 첫 프레임이 아니라 참조 이미지를 받는다."""
+    mappings["MiniMaxH3ReferenceToVideo"] = _make_node(
+        "MiniMaxH3ReferenceToVideo",
+        {"positive": ANY, "negative": ANY, "vae": ANY,
+         "width": INT, "height": INT, "length": INT, "batch_size": INT,
+         "reference_image": IMAGE_IN},
+        {"reference_image_2": IMAGE_IN, "reference_image_3": IMAGE_IN},
+        return_types=("CONDITIONING", "CONDITIONING", "LATENT"),
+        outputs=lambda kw: ("COND:ref_pos", "COND:ref_neg", "LATENT:ref2va"))
+    return mappings

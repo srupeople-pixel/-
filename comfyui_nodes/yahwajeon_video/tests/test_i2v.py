@@ -827,3 +827,56 @@ class TestMiniMaxH3(I2VTestCase):
         call = self.only_call("MiniMaxH3ImageToVideo")
         self.assertIs(call["start_image"], IMAGE)
         self.assertIs(call["end_image"], LAST)
+
+
+REF_A = np.full((1, 64, 48, 3), 0.25, dtype=np.float32)
+REF_B = np.full((1, 64, 48, 3), 0.5, dtype=np.float32)
+
+
+class TestReferenceImages(I2VTestCase):
+    """Ref2VA — 참조 이미지는 첫 프레임이 아니라 '이런 느낌으로' 라는 참고 자료다."""
+
+    def setUp(self):
+        super().setUp()
+        fake_comfy.add_minimax_ref(self.mappings)
+
+    def test_references_land_in_the_nodes_own_input_names(self):
+        self.run_node(i2v_method="MiniMaxH3ReferenceToVideo",
+                      reference_image=REF_A, reference_image2=REF_B)
+        call = self.only_call("MiniMaxH3ReferenceToVideo")
+        self.assertIs(call["reference_image"], REF_A)
+        self.assertIs(call["reference_image_2"], REF_B)
+        self.assertNotIn("reference_image2", call, "내 입력 이름을 그대로 넘기면 안 된다")
+
+    def test_first_frame_is_not_used_as_a_reference(self):
+        self.run_node(i2v_method="MiniMaxH3ReferenceToVideo", reference_image=REF_A)
+        call = self.only_call("MiniMaxH3ReferenceToVideo")
+        self.assertIs(call["reference_image"], REF_A)
+        self.assertNotIn("reference_image_2", call)
+
+    def test_nodes_without_reference_inputs_get_nothing(self):
+        fake_comfy.add_minimax_h3(self.mappings)
+        self.run_node(i2v_method="MiniMaxH3ImageToVideo", reference_image=REF_A)
+        call = self.only_call("MiniMaxH3ImageToVideo")
+        self.assertFalse([key for key in call if "ref" in key])
+        self.assertIs(call["start_image"], IMAGE)
+
+    def only_the_reference_node(self):
+        """참조 노드 하나만 설치된 상태."""
+        self.mappings = fake_comfy.add_minimax_ref(
+            fake_comfy.install(exclude=ALL_KNOWN_I2V))
+        return self.mappings
+
+    def test_auto_can_pick_a_reference_only_node(self):
+        # reference_image 가 필수인 노드는, 참조를 줘야 실행 가능 후보가 된다
+        self.only_the_reference_node()
+        self.run_node(reference_image=REF_A)
+        self.assertTrue(fake_comfy.called("MiniMaxH3ReferenceToVideo"))
+
+    def test_reference_only_node_is_skipped_without_references(self):
+        self.only_the_reference_node()
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node()
+        message = str(ctx.exception)
+        self.assertIn("MiniMaxH3ReferenceToVideo", message)
+        self.assertIn("reference_image", message)  # 무엇이 없는지

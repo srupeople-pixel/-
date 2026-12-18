@@ -312,10 +312,6 @@ def call_failure(node_name, purpose, kwargs, exc):
 
 # ---- 이름을 모르는 i2v 노드 찾아내기 --------------------------------------
 
-_IMAGE_INPUT_NAMES = ("start_image", "init_image", "image", "first_frame",
-                      "reference_image", "input_image", "ref_image")
-
-
 def _declared_inputs(node_cls):
     try:
         spec = node_cls.INPUT_TYPES() or {}
@@ -323,6 +319,25 @@ def _declared_inputs(node_cls):
     except BaseException:
         # 남의 커스텀 노드가 INPUT_TYPES 에서 뭘 하든 우리까지 죽으면 안 된다
         return set()
+
+
+def inputs_of_type(node_name, type_name):
+    """그 노드가 선언한 입력 중 해당 타입인 것들을 선언 순서대로."""
+    node_cls = get_node(node_name)
+    if node_cls is None:
+        return []
+    try:
+        spec = node_cls.INPUT_TYPES() or {}
+    except BaseException:
+        return []
+    names = []
+    for section in ("required", "optional"):
+        for name, definition in (spec.get(section) or {}).items():
+            declared = (definition[0]
+                        if isinstance(definition, (list, tuple)) and definition else None)
+            if declared == type_name:
+                names.append(name)
+    return names
 
 
 def discover_i2v_nodes(known=()):
@@ -349,7 +364,8 @@ def _discover_all(mappings):
     found = []
     for name, node_cls in list(mappings.items()):  # 순회 중 변경돼도 안전하게
         names = _declared_inputs(node_cls)
-        if "vae" not in names or not names.intersection(_IMAGE_INPUT_NAMES):
+        if "vae" not in names or not any(
+                "image" in name or "frame" in name for name in names):
             continue
         types = tuple(getattr(node_cls, "RETURN_TYPES", ()) or ())
         if types:

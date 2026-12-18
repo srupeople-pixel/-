@@ -18,6 +18,7 @@ TEXT_TO_VIDEO = "text_to_video (이미지 조건 없음)"
 KNOWN_I2V = (
     "MiniMaxH3ImageToVideo",
     "MiniMaxH3CombinedImageAndReferenceToVideo",
+    "MiniMaxH3ReferenceToVideo",
     "WanFirstLastFrameToVideo",
     "WanImageToVideo",
     "WanFunInpaintToVideo",
@@ -174,6 +175,11 @@ class YahwaImageToVideo:
                 "clip": ("CLIP", {"tooltip": "연결하면 clip_name 대신 이걸 쓴다"}),
                 "vae": ("VAE", {"tooltip": "연결하면 vae_name 대신 이걸 쓴다"}),
                 "clip_vision": ("CLIP_VISION", {"tooltip": "연결하면 clip_vision_name 대신 이걸 쓴다"}),
+                "reference_image": ("IMAGE", {
+                    "tooltip": "참조(Ref2VA)용. 첫 프레임이 아니라 '이런 인물/느낌으로' 라는 "
+                               "참고 자료다. 참조 입력이 있는 노드에만 전달된다"}),
+                "reference_image2": ("IMAGE", {"tooltip": "두 번째 참조 이미지"}),
+                "reference_image3": ("IMAGE", {"tooltip": "세 번째 참조 이미지"}),
                 "ckpt_name": (checkpoints, {"tooltip": "model_source 가 checkpoint 일 때 쓰는 통합 모델"}),
                 "override_vae": ("BOOLEAN", {"default": False,
                                              "tooltip": "체크포인트 내장 VAE 대신 위 vae_name 사용"}),
@@ -330,7 +336,8 @@ class YahwaImageToVideo:
         return out[0]
 
     def _choose_method(self, i2v_method, override, clip_type, has_image, has_last_frame,
-                       model_source=SOURCE_DIFFUSION, pool=None, model=None):
+                       model_source=SOURCE_DIFFUSION, pool=None, model=None,
+                       references=()):
         """auto 는 '설치돼 있고, 지금 가진 입력으로 실제 실행 가능한' 노드를 고른다."""
         if override:
             return override.strip()
@@ -371,7 +378,9 @@ class YahwaImageToVideo:
             # 끝 프레임이 없으면 first/last 전용 노드는 건너뛴다
             if "FirstLastFrame" in name and not has_last_frame:
                 continue
-            missing = builtin.missing_inputs(name, pool or {})
+            candidate_pool = dict(pool or {})
+            candidate_pool.update(self._reference_pool(name, references))
+            missing = builtin.missing_inputs(name, candidate_pool)
             if missing:
                 blocked.append("%s (%s 없음)" % (name, ", ".join(missing)))
                 continue
@@ -383,6 +392,22 @@ class YahwaImageToVideo:
             "clip_type 을 모델에 맞게 바꾸거나, i2v_method 에서 직접 고르거나, "
             "전용 노드가 있으면 i2v_method_override 에 그 이름을 적으세요."
             % ("; ".join(blocked) if blocked else "설치된 i2v 노드 없음"))
+
+    @staticmethod
+    def _reference_pool(method, references):
+        """참조 이미지를 그 노드가 선언한 '참조' 입력에 순서대로 꽂는다.
+
+        노드마다 이름이 제각각이라(reference_image / ref_images / ...) 선언된
+        IMAGE 입력 중 이름에 ref 가 든 것을 찾아 쓴다. 참조 입력이 없는 노드
+        (FL2VA 계열)에는 아무것도 넘기지 않는다.
+        """
+        images = [image for image in references if image is not None]
+        if not images:
+            return {}
+        slots = [name for name in builtin.inputs_of_type(method, "IMAGE")
+                 if "ref" in name.lower()]
+        return {name: images[index] for index, name in enumerate(slots)
+                if index < len(images)}
 
     @staticmethod
     def _matching_unknown_nodes(arch):
@@ -531,7 +556,8 @@ class YahwaImageToVideo:
                  clip_vision_name=NONE, lora_name=NONE, lora_strength=1.0,
                  i2v_method_override="", translate_prompt="off", translate_glossary="",
                  ckpt_name=NONE, override_vae=False, override_clip=False,
-                 model=None, clip=None, vae=None, clip_vision=None):
+                 model=None, clip=None, vae=None, clip_vision=None,
+                 reference_image=None, reference_image2=None, reference_image3=None):
 
         prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
         negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
@@ -582,9 +608,11 @@ class YahwaImageToVideo:
         if last_frame is not None:
             pool["clip_vision_end_image"] = self._encode_vision(clip_vision, last_frame)
 
+        references = [reference_image, reference_image2, reference_image3]
         method = self._choose_method(i2v_method, i2v_method_override, clip_type,
                                      first_frame is not None, last_frame is not None,
-                                     model_source, pool, model)
+                                     model_source, pool, model, references)
+        pool.update(self._reference_pool(method, references))
 
         positive, negative, latent = self._conditioning(method, pool, positive, negative)
         self._check_latent_matches_model(model, latent, method)
