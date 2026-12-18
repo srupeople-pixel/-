@@ -201,17 +201,19 @@ class YahwaImageToVideo:
         loader = CHECKPOINT_LOADERS[source]
         node_cls, out = builtin.call_node(loader, {"ckpt_name": ckpt_name}, "체크포인트 로드")
 
-        def first(type_name):
-            values = builtin.outputs_by_type(node_cls, out, type_name)
+        def first(type_name, fallback_index=None):
+            values = builtin.outputs_by_type(node_cls, out, type_name, fallback_index)
             return values[0] if values else None
 
-        model = first("MODEL")
+        model = first("MODEL", 0)
         if model is None:
             raise RuntimeError("'%s' 가 MODEL 을 돌려주지 않았습니다." % loader)
 
-        clip = first("CLIP")
-        vae = first("VAE")
-        clip_vision = first("CLIP_VISION")
+        # CheckpointLoaderSimple: (MODEL, CLIP, VAE)
+        # ImageOnlyCheckpointLoader: (MODEL, CLIP_VISION, VAE)
+        clip = first("CLIP", 1 if source == SOURCE_CHECKPOINT else None)
+        vae = first("VAE", 2)
+        clip_vision = first("CLIP_VISION", 1 if source == SOURCE_CHECKPOINT_SVD else None)
 
         if override_vae or vae is None:
             vae = self._load_vae(vae_name)
@@ -268,8 +270,9 @@ class YahwaImageToVideo:
                 {"model": model, "clip": clip, "lora_name": lora_name,
                  "strength_model": lora_strength, "strength_clip": lora_strength},
                 "LoRA 적용")
-        models = builtin.outputs_by_type(node_cls, out, "MODEL")
-        clips = builtin.outputs_by_type(node_cls, out, "CLIP")
+        models = builtin.outputs_by_type(node_cls, out, "MODEL", 0)
+        clips = builtin.outputs_by_type(node_cls, out, "CLIP",
+                                        1 if clip is not None else None)
         return (models[0] if models else model), (clips[0] if clips else clip)
 
     def _encode_text(self, clip, text):

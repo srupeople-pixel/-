@@ -101,18 +101,73 @@ def call_node(node_name, pool, purpose=""):
             "'%s' 노드에 필요한 입력 %s 을(를) 채울 수 없습니다%s."
             % (node_name, ", ".join(missing), " (%s)" % purpose if purpose else ""))
 
-    result = getattr(node_cls(), node_cls.FUNCTION)(**kwargs)
-    if isinstance(result, dict):  # OUTPUT_NODE 스타일
-        result = result.get("result", ())
-    if not isinstance(result, tuple):
-        result = (result,)
-    return node_cls, result
+    return node_cls, normalize_result(getattr(node_cls(), node_cls.FUNCTION)(**kwargs))
 
 
-def outputs_by_type(node_cls, result, type_name):
-    """RETURN_TYPES 기준으로 특정 타입 출력만 순서대로 뽑는다."""
-    types = getattr(node_cls, "RETURN_TYPES", ())
-    return [result[i] for i, t in enumerate(types) if t == type_name and i < len(result)]
+def normalize_result(result):
+    """노드 반환값을 값 튜플로 편다.
+
+    ComfyUI 버전마다 모양이 다르다: 평범한 튜플, OUTPUT_NODE 의 dict,
+    그리고 V3 스키마의 NodeOutput 객체(.result 에 실제 값이 들어 있다).
+    """
+    seen = 0
+    while seen < 4:  # 중첩돼 있어도 몇 번만 벗긴다
+        if isinstance(result, dict) and "result" in result:
+            result = result["result"]
+        elif isinstance(result, dict) and "ui" in result:
+            result = ()  # 미리보기만 내보내는 노드
+        elif isinstance(result, dict):
+            break  # LATENT 같은 평범한 값 — 포장이 아니다
+        elif hasattr(result, "result") and not isinstance(result, (tuple, list)):
+            result = result.result
+        else:
+            break
+        seen += 1
+
+    if isinstance(result, tuple):
+        return result
+    if isinstance(result, list):
+        return tuple(result)
+    return (result,)
+
+
+def _looks_like_latent(value):
+    """ComfyUI 의 LATENT 는 'samples' 를 가진 dict."""
+    return isinstance(value, dict) and "samples" in value
+
+
+def _looks_like_conditioning(value):
+    """CONDITIONING 은 [[tensor, {...}], ...] 모양의 리스트."""
+    if not isinstance(value, list) or not value:
+        return False
+    first = value[0]
+    return isinstance(first, (list, tuple)) and len(first) == 2 and isinstance(first[1], dict)
+
+
+_PROBES = {"LATENT": _looks_like_latent, "CONDITIONING": _looks_like_conditioning}
+
+
+def outputs_by_type(node_cls, result, type_name, fallback_index=None):
+    """특정 타입의 출력만 순서대로 뽑는다.
+
+    1) RETURN_TYPES 로 찾고,
+    2) 못 찾으면 값의 모양으로 찾고 (V3 스키마처럼 RETURN_TYPES 가 없을 때),
+    3) 그래도 없으면 관례상의 위치를 쓴다.
+    """
+    types = getattr(node_cls, "RETURN_TYPES", ()) or ()
+    found = [result[i] for i, t in enumerate(types) if t == type_name and i < len(result)]
+    if found:
+        return found
+
+    probe = _PROBES.get(type_name)
+    if probe is not None:
+        found = [value for value in result if probe(value)]
+        if found:
+            return found
+
+    if fallback_index is not None and fallback_index < len(result):
+        return [result[fallback_index]]
+    return []
 
 
 def sampler_names():
