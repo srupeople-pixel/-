@@ -667,14 +667,13 @@ class TestLatentFormatMatch(I2VTestCase):
         self.assertIn("5차원", message)
         self.assertFalse(fake_comfy.called("KSampler"), "검증 전에 샘플링하면 안 된다")
 
-    def test_channel_mismatch_is_reported(self):
-        self.wan_returns(video_latent(channels=16))
-        with self.assertRaises(RuntimeError) as ctx:
-            self.run_node(model=fake_model("WanModel", 32, 3),
-                          i2v_method="WanImageToVideo")
-        message = str(ctx.exception)
-        self.assertIn("채널 수가 다릅니다", message)
-        self.assertNotIn("차원 수가 다릅니다", message)
+    def test_channel_mismatch_does_not_block(self):
+        # 실제 버그: MiniMax H3 의 영상 latent 는 24채널인데 모델은 32채널로
+        # 선언돼 있다(오디오까지 합친 값). 정상인데 막아 버렸다
+        self.wan_returns(video_latent(channels=24))
+        self.run_node(model=fake_model("MiniMaxH3Model", 32, 3),
+                      i2v_method="WanImageToVideo")
+        self.assertTrue(fake_comfy.called("KSampler"))
 
     def test_matching_latent_goes_through(self):
         latent = video_latent()

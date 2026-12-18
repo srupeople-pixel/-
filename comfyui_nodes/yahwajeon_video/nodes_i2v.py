@@ -635,19 +635,21 @@ class YahwaImageToVideo:
         rank = builtin.latent_rank(latent)
         got_channels = builtin.latent_channels(latent)
 
-        problems = []
-        if dimensions is not None and rank is not None and rank != dimensions + 2:
-            problems.append("차원 수가 다릅니다 — 모델은 %d차원, '%s' 가 만든 latent 는 %d차원"
-                            % (dimensions + 2, method, rank))
+        # 채널 수는 막지 않는다 — 영상+오디오 모델은 영상 latent 채널(24)과
+        # 모델 선언값(32, 오디오까지 합친 값)이 다른 게 정상이다.
         if channels is not None and got_channels is not None and channels != got_channels:
-            problems.append("채널 수가 다릅니다 — 모델은 %d채널, '%s' 가 만든 latent 는 %d채널"
-                            % (channels, method, got_channels))
-        if not problems:
+            print("[야화전] 참고: 모델(%s)은 latent %d채널로 선언돼 있는데 '%s' 가 만든 "
+                  "latent 는 %d채널입니다. 영상+오디오 모델이면 정상이니 그대로 "
+                  "진행합니다." % (arch or "?", channels, method, got_channels))
+
+        # 차원 수가 다르면 확실한 불일치다 (이미지 latent ↔ 영상 모델)
+        if dimensions is None or rank is None or rank == dimensions + 2:
             return
 
         lines = ["모델과 i2v 노드의 latent 형식이 서로 맞지 않습니다. "
                  "이대로 샘플링하면 모양(shape) 오류로 터집니다."]
-        lines.extend("  " + problem for problem in problems)
+        lines.append("  차원 수가 다릅니다 — 모델은 %d차원, '%s' 가 만든 latent 는 %d차원"
+                     % (dimensions + 2, method, rank))
         lines.append("  모델: %s" % self._model_label(arch, dimensions))
         if dimensions is not None and dimensions < DEFAULT_I2V_DIMENSIONS:
             lines.append("  이 모델은 이미지 latent 모델입니다. 영상 i2v 노드로는 "
