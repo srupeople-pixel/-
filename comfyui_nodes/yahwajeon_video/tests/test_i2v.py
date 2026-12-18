@@ -6,6 +6,7 @@
 import os
 import sys
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -14,9 +15,10 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, HERE)
 
 import fake_comfy  # noqa: E402
+from yahwajeon_video import builtin  # noqa: E402
 from yahwajeon_video.nodes_i2v import (  # noqa: E402
     SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD, SOURCE_DIFFUSION,
-    TARGET_FIRST_FRAME, TARGET_REFERENCE, TEXT_TO_VIDEO,
+    SOURCE_MINIMAX_H3, TARGET_FIRST_FRAME, TARGET_REFERENCE, TEXT_TO_VIDEO,
     YahwaImageToVideo, _empty_marker,
 )
 
@@ -1058,3 +1060,141 @@ class TestClipTakingI2VNodes(I2VTestCase):
         self.run_node(model=fake_model("MiniMaxH3Model", 32, 3))
         self.assertTrue(fake_comfy.called("MiniMaxH3ImageToVideo"))
         self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+
+# 사용자의 실제 F:\...\models 구성. 프리셋이 여기서 올바른 파일을 집어야 한다.
+REAL_FILES = {
+    "diffusion_models": [
+        "handtie_v2_core_turbo_int8_minmaxxed.safetensors",
+        "Moody-Moss-Mix-V7.2_00001__clean-fp8.safetensors",
+        "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
+    ],
+    "unet": [],
+    "text_encoders": [
+        "Ultima_NSFW_Minimax_int8 convrot_Text_Encoder _Lv99_.safetensors",
+        "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors",
+    ],
+    "clip": [],
+    "vae": [
+        "minimax_h3_video_vae_int8_convrot.safetensors",
+        "minimax_h3_audio_vae_fp32.safetensors",
+        "ltx-2.5-video-vae-bf16.safetensors",
+        "ltx-2.5-audio-vae-bf16.safetensors",
+    ],
+    "loras": ["DWD_Ultraframe.safetensors", "yxtslit_krea2_v4_s2000.safetensors"],
+    "clip_vision": [],
+    "checkpoints": [],
+}
+
+BLANK = {"unet_name": "none", "clip_name": "none",
+         "vae_name": "none", "audio_vae_name": "none"}
+
+
+class TestMinimaxPreset(I2VTestCase):
+    """model_source = minimax_h3 — 파일과 i2v 노드를 알아서 맞춘다."""
+
+    def use_real_files(self, **override):
+        files = dict(REAL_FILES)
+        files.update(override)
+        patcher = mock.patch.dict(fake_comfy.FILES, files, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def resolve(self, names=None, clip_type="stable_diffusion"):
+        return self.node._minimax_preset(dict(names or BLANK), clip_type)
+
+    def test_picks_the_right_file_in_each_folder(self):
+        self.use_real_files()
+        names, _ = self.resolve()
+        self.assertEqual(names["unet_name"],
+                         "handtie_v2_core_turbo_int8_minmaxxed.safetensors")
+        # Qwen 쪽을 우선한다 (둘 다 MiniMax 텍스트 인코더다)
+        self.assertEqual(names["clip_name"],
+                         "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
+        self.assertEqual(names["vae_name"],
+                         "minimax_h3_video_vae_int8_convrot.safetensors")
+        self.assertEqual(names["audio_vae_name"],
+                         "minimax_h3_audio_vae_fp32.safetensors")
+
+    def test_ltx_files_are_not_mistaken_for_minimax(self):
+        self.use_real_files()
+        names, _ = self.resolve()
+        for value in names.values():
+            self.assertNotIn("ltx", value.lower())
+
+    def test_keeps_an_explicit_minimax_choice(self):
+        self.use_real_files()
+        names, _ = self.resolve(dict(BLANK, clip_name=REAL_FILES["text_encoders"][0]))
+        # 일부러 Ultima 쪽을 골랐으면 Qwen 으로 바꾸지 않는다
+        self.assertEqual(names["clip_name"], REAL_FILES["text_encoders"][0])
+
+    def test_replaces_a_non_minimax_choice(self):
+        self.use_real_files()
+        names, _ = self.resolve(dict(BLANK, vae_name="ltx-2.5-video-vae-bf16.safetensors"))
+        self.assertEqual(names["vae_name"],
+                         "minimax_h3_video_vae_int8_convrot.safetensors")
+
+    def test_audio_vae_is_optional(self):
+        self.use_real_files(vae=["minimax_h3_video_vae_int8_convrot.safetensors"])
+        names, _ = self.resolve()
+        self.assertEqual(names["audio_vae_name"], "none")
+        self.assertEqual(names["vae_name"],
+                         "minimax_h3_video_vae_int8_convrot.safetensors")
+
+    def test_missing_main_model_names_the_folder(self):
+        self.use_real_files(diffusion_models=["Moody-Moss-Mix-V7.2.safetensors"])
+        with self.assertRaises(RuntimeError) as caught:
+            self.resolve()
+        message = str(caught.exception)
+        self.assertIn("diffusion_models", message)
+        self.assertIn("unet_name", message)
+        self.assertIn("Moody-Moss-Mix-V7.2.safetensors", message)  # 거기 뭐가 있는지 보여 준다
+
+    def test_switches_clip_type_when_one_matches(self):
+        self.use_real_files()
+        with mock.patch.object(builtin, "clip_types",
+                               return_value=["stable_diffusion", "wan", "minimax_h3"]):
+            _, clip_type = self.resolve(clip_type="stable_diffusion")
+        self.assertEqual(clip_type, "minimax_h3")
+
+    def test_keeps_clip_type_when_comfyui_has_none(self):
+        self.use_real_files()
+        with mock.patch.object(builtin, "clip_types",
+                               return_value=["stable_diffusion", "wan"]):
+            _, clip_type = self.resolve(clip_type="stable_diffusion")
+        self.assertEqual(clip_type, "stable_diffusion")
+
+    def test_preset_beats_wan_when_both_are_installed(self):
+        """실제 버그: auto 가 MiniMax 를 두고 WanImageToVideo 를 골랐다."""
+        self.use_real_files()
+        fake_comfy.add_minimax_h3(self.mappings)
+        self.assertIn("WanImageToVideo", self.mappings)  # 둘 다 설치된 상태
+        self.run_node(model_source=SOURCE_MINIMAX_H3, **BLANK)
+        self.assertTrue(fake_comfy.called("MiniMaxH3ImageToVideo"))
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+    def test_preset_feeds_the_loaders_its_own_files(self):
+        self.use_real_files()
+        fake_comfy.add_minimax_h3(self.mappings)
+        self.run_node(model_source=SOURCE_MINIMAX_H3, **BLANK)
+        self.assertEqual(self.only_call("UNETLoader")["unet_name"],
+                         "handtie_v2_core_turbo_int8_minmaxxed.safetensors")
+        self.assertEqual(self.only_call("CLIPLoader")["clip_name"],
+                         "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors")
+        self.assertEqual(self.only_call("VAELoader")["vae_name"],
+                         "minimax_h3_video_vae_int8_convrot.safetensors")
+
+    def test_preset_without_a_minimax_node_says_so(self):
+        self.use_real_files()
+        self.assertNotIn("MiniMaxH3ImageToVideo", self.mappings)
+        with self.assertRaises(RuntimeError) as caught:
+            self.run_node(model_source=SOURCE_MINIMAX_H3, **BLANK)
+        message = str(caught.exception)
+        self.assertIn("MiniMax H3", message)
+        self.assertIn("0.30.0", message)
+
+    def test_explicit_method_still_wins_over_the_preset(self):
+        self.use_real_files()
+        fake_comfy.add_minimax_h3(self.mappings)
+        self.run_node(model_source=SOURCE_MINIMAX_H3, i2v_method="WanImageToVideo", **BLANK)
+        self.assertTrue(fake_comfy.called("WanImageToVideo"))

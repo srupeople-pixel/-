@@ -49,8 +49,37 @@ ComfyUI의 `models/` 폴더를 그대로 읽어 오므로, 넣어 둔 모델이 
 | model_source | 쓰는 로더 | 필요한 것 |
 |---|---|---|
 | `diffusion_model` (기본) | UNETLoader + CLIPLoader + VAELoader | `unet_name`, `clip_name`, `vae_name` |
+| `minimax_h3` | 위와 같음 (파일은 자동 선택) | 없음 — 폴더에서 알아서 찾는다 |
 | `checkpoint` | CheckpointLoaderSimple | `ckpt_name` 하나면 끝 (MODEL/CLIP/VAE 내장) |
 | `checkpoint_svd` | ImageOnlyCheckpointLoader | `ckpt_name`. SVD 전용, CLIP Vision도 내장 |
+
+##### `minimax_h3` 프리셋
+
+MiniMax H3는 파일이 넷(본체·텍스트 인코더·영상 VAE·오디오 VAE)이라 하나만 어긋나도
+엉뚱한 데서 터진다. 이 모드로 두면 네 칸을 전부 폴더에서 찾아 채운다.
+
+| 채우는 칸 | 보는 폴더 | 고르는 규칙 |
+|---|---|---|
+| `unet_name` | `diffusion_models` | 이름에 `minimax` 또는 `minmax`. `fl2va`/`ref2va` 우선 |
+| `clip_name` | `text_encoders` | 같은 조건에 `qwen` 우선 |
+| `vae_name` | `vae` | 같은 조건, `audio` 든 건 제외 |
+| `audio_vae_name` | `vae` | 같은 조건, `video` 든 건 제외 (없으면 건너뜀) |
+
+`minmax` 까지 보는 건 파인튠 이름이 제각각이라서다 —
+`handtie_v2_core_turbo_int8_minmaxxed.safetensors` 같은 것도 잡힌다.
+
+덧붙여:
+
+- `clip_type` 도 ComfyUI가 제공하는 것 중 minimax 용으로 바꾼다 (없으면 그대로 둔다).
+- `i2v_method` 가 `auto` 면 **MiniMax 계열 노드로 고정한다.** `auto` 가 `WanImageToVideo`
+  같은 걸 집어서 몇 분 돌리고 모양 오류로 터지는 일이 없어진다.
+- 이미 MiniMax 파일을 직접 골라 놨으면 **그건 건드리지 않는다.** MiniMax 파일이 여러 개일 때
+  일부러 고른 걸 말없이 바꾸면 안 되기 때문이다.
+- 바꾼 건 전부 콘솔에 찍는다: `[야화전] minimax_h3 프리셋: unet_name = ... (고르신 '...' 대신)`.
+- `i2v_method` 를 직접 고르면 그게 프리셋보다 우선한다.
+
+폴더에 MiniMax 파일이 없으면 모델을 올리기 **전에** 어느 폴더에 뭐가 없는지,
+지금 그 폴더엔 뭐가 들었는지 적어서 멈춘다.
 
 Civitai의 **Checkpoint / Checkpoint Merge** 는 `checkpoint` 모드로 그대로 쓸 수 있다.
 체크포인트에 든 걸 바꿔 끼우고 싶으면:

@@ -84,7 +84,27 @@ WEIGHT_DTYPES = ("default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")
 SOURCE_DIFFUSION = "diffusion_model (unet+clip+vae)"
 SOURCE_CHECKPOINT = "checkpoint (통합 체크포인트)"
 SOURCE_CHECKPOINT_SVD = "checkpoint_svd (SVD 전용, 텍스트 인코더 없음)"
-MODEL_SOURCES = (SOURCE_DIFFUSION, SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD)
+SOURCE_MINIMAX_H3 = "minimax_h3 (전용 프리셋 — 파일 자동 선택)"
+MODEL_SOURCES = (SOURCE_DIFFUSION, SOURCE_MINIMAX_H3,
+                 SOURCE_CHECKPOINT, SOURCE_CHECKPOINT_SVD)
+
+# MiniMax H3 파일명에 공통으로 들어가는 조각. 파인튠은 철자가 제각각이라
+# ('minmaxxed' 처럼) 둘 다 본다.
+MINIMAX_TOKENS = ("minimax", "minmax")
+
+# minimax_h3 프리셋이 각 칸을 채울 때 쓰는 규칙.
+#   입력 이름: (폴더, 반드시 포함, 동점이면 우선, 있으면 후보에서 제외)
+# 폴더가 이미 종류를 갈라 주므로 avoid 는 같은 폴더 안에서 헷갈리는 것만 막는다.
+MINIMAX_PRESET = (
+    ("unet_name", ("diffusion_models", "unet"), MINIMAX_TOKENS, ("fl2va", "ref2va"),
+     ("vae", "text_encoder", "textencoder")),
+    ("clip_name", ("text_encoders", "clip"), MINIMAX_TOKENS, ("qwen",), ()),
+    ("vae_name", ("vae",), MINIMAX_TOKENS, ("video",), ("audio",)),
+    ("audio_vae_name", ("vae",), MINIMAX_TOKENS, ("audio",), ("video",)),
+)
+
+# 프리셋에서 비어 있어도 괜찮은 칸 (오디오는 선택 사항이다)
+MINIMAX_OPTIONAL = ("audio_vae_name",)
 
 # 그림 생성 단계 — SVD 는 텍스트 인코더가 없어 그림을 못 만든다
 IMAGE_STAGE_SOURCES = (SOURCE_DIFFUSION, SOURCE_CHECKPOINT)
@@ -124,6 +144,27 @@ def _require_model(value, input_name, folder, what):
     return value
 
 
+def _preset_pick(files, musts, prefers=(), avoid=()):
+    """프리셋이 쓸 파일 하나를 고른다.
+
+    (고른 것, 조건을 만족한 후보 전부) 를 돌려준다. 후보가 여럿이면 prefers
+    토큰이 더 많이 든 쪽. 왜 그게 뽑혔는지 보여 줘야 하므로 후보 목록도 같이
+    돌려준다.
+    """
+    best, best_score, matches = None, -1, []
+    for name in files:
+        low = name.lower()
+        if not any(token in low for token in musts):
+            continue
+        if any(token in low for token in avoid):
+            continue
+        matches.append(name)
+        score = sum(1 for token in prefers if token in low)
+        if score > best_score:
+            best, best_score = name, score
+    return best, matches
+
+
 def _combo(values, fallback):
     """드롭다운 목록. 비어 있으면 안내 문구 하나라도 띄워 노드가 깨지지 않게."""
     return list(values) if values else [fallback]
@@ -149,9 +190,13 @@ class YahwaImageToVideo:
 
         return {
             "required": {
-                "model_source": (list(MODEL_SOURCES), {"default": SOURCE_DIFFUSION,
-                                                       "tooltip": "통합 체크포인트를 쓰려면 "
-                                                                  "checkpoint 로 바꾸고 ckpt_name 을 고르세요"}),
+                "model_source": (list(MODEL_SOURCES), {
+                    "default": SOURCE_DIFFUSION,
+                    "tooltip": "minimax_h3 로 두면 unet/clip/vae/audio_vae 와 clip_type 을 "
+                               "폴더에서 알아서 찾아 쓰고 i2v 노드도 MiniMax 것으로 "
+                               "고정합니다 (아래 칸은 비워 둬도 됩니다). "
+                               "통합 체크포인트를 쓰려면 checkpoint 로 바꾸고 "
+                               "ckpt_name 을 고르세요"}),
                 "unet_name": (unets,),
                 "weight_dtype": (list(WEIGHT_DTYPES),),
                 "clip_name": (clips,),
@@ -420,9 +465,65 @@ class YahwaImageToVideo:
                                    "CLIP Vision 인코딩")
         return out[0]
 
+    # ---- minimax_h3 프리셋 ----------------------------------------------
+
+    def _minimax_preset(self, names, clip_type):
+        """model_source 가 minimax_h3 일 때 파일과 clip_type 을 알아서 맞춘다.
+
+        고른 값이 이미 MiniMax 파일이면 그대로 둔다 (여러 MiniMax 파일 중에서
+        일부러 고른 것일 수 있다). 아니면 폴더에서 찾아 바꾸고, 무엇을 무엇으로
+        바꿨는지 콘솔에 찍는다 — 말없이 바꾸면 왜 다른 게 돌아가는지 알 수 없다.
+        """
+        resolved = dict(names)
+        for key, folders, musts, prefers, avoid in MINIMAX_PRESET:
+            current = resolved.get(key)
+            low = (current or "").lower()
+            already = (current and current != NONE and not _is_empty_marker(current)
+                       and any(t in low for t in musts)
+                       and not any(t in low for t in avoid))
+            if already:
+                continue
+
+            folder = folders[0]
+            files = builtin.model_list(*folders)
+            pick, matches = _preset_pick(files, musts, prefers, avoid)
+            if pick is None:
+                if key in MINIMAX_OPTIONAL:
+                    print("[야화전] minimax_h3 프리셋: models/%s 에서 %s 에 쓸 파일을 "
+                          "찾지 못해 건너뜁니다." % (folder, key))
+                    resolved[key] = NONE
+                    continue
+                raise RuntimeError(
+                    "minimax_h3 프리셋이 %s 에 쓸 파일을 models/%s 폴더에서 찾지 "
+                    "못했습니다. 이름에 'minimax' 또는 'minmax' 가 든 파일이 거기 "
+                    "있어야 합니다.\n지금 그 폴더에 있는 것: %s"
+                    % (key, folder, ", ".join(files) or "(비어 있음)"))
+
+            resolved[key] = pick
+            others = [n for n in matches if n != pick]
+            print("[야화전] minimax_h3 프리셋: %s = %s%s%s"
+                  % (key, pick,
+                     " (고르신 '%s' 대신)" % current
+                     if current and current != NONE and not _is_empty_marker(current) else "",
+                     " / 다른 후보: %s" % ", ".join(others) if others else ""))
+
+        low = (clip_type or "").lower()
+        if not any(token in low for token in MINIMAX_TOKENS):
+            match = next((t for t in builtin.clip_types()
+                          if any(token in t.lower() for token in MINIMAX_TOKENS)), None)
+            if match:
+                print("[야화전] minimax_h3 프리셋: clip_type = %s (고르신 '%s' 대신)"
+                      % (match, clip_type))
+                clip_type = match
+            else:
+                print("[야화전] minimax_h3 프리셋: 이 ComfyUI 에는 minimax 용 clip_type 이 "
+                      "없어 '%s' 를 그대로 씁니다." % clip_type)
+        return resolved, clip_type
+
     def _choose_method(self, i2v_method, override, clip_type, has_image, has_last_frame,
+
                        model_source=SOURCE_DIFFUSION, pool=None, model=None,
-                       references=()):
+                       references=(), restrict=None):
         """auto 는 '설치돼 있고, 지금 가진 입력으로 실제 실행 가능한' 노드를 고른다."""
         if override:
             return self._resolve_override(override)
@@ -445,6 +546,18 @@ class YahwaImageToVideo:
         # 아는 노드 먼저, 그다음 '이 모델 전용으로 보이는' 모르는 노드.
         # 모양만 i2v 인 아무 노드나 집으면 엉뚱한 걸 돌려 시간만 버린다.
         installed = known + self._matching_unknown_nodes(arch)
+        if restrict:
+            # 프리셋이 켜져 있으면 그 계열 노드만 본다. 엉뚱한 노드를 집어
+            # 몇 분씩 돌리고 모양 오류로 터지는 걸 막는다.
+            narrowed = [name for name in installed
+                        if any(token in name.lower() for token in restrict)]
+            if not narrowed:
+                raise RuntimeError(
+                    "minimax_h3 프리셋을 골랐는데 MiniMax H3 용 i2v 노드가 설치돼 "
+                    "있지 않습니다. ComfyUI 를 0.30.0 이상으로 올리거나 "
+                    "model_source 를 '%s' 로 바꾸세요.\n"
+                    "지금 설치된 i2v 노드: %s" % (SOURCE_DIFFUSION, ", ".join(installed)))
+            installed = narrowed
         if not installed:
             raise RuntimeError(self._no_method_message(arch, dimensions))
         # SVD 체크포인트는 전용 노드 말고는 맞는 게 없다
@@ -731,6 +844,21 @@ class YahwaImageToVideo:
         # 모델을 수 GB 불러오기 전에, 고른 i2v 노드가 있기는 한지부터 본다
         self._require_method_installed(i2v_method, i2v_method_override)
 
+        # minimax_h3 프리셋: 파일/clip_type 을 알아서 맞추고, 이후 단계에는
+        # 평범한 diffusion_model 소스처럼 보이게 한다.
+        preset_tokens = None
+        if model_source == SOURCE_MINIMAX_H3:
+            resolved, clip_type = self._minimax_preset(
+                {"unet_name": unet_name, "clip_name": clip_name,
+                 "vae_name": vae_name, "audio_vae_name": audio_vae_name},
+                clip_type)
+            unet_name = resolved["unet_name"]
+            clip_name = resolved["clip_name"]
+            vae_name = resolved["vae_name"]
+            audio_vae_name = resolved["audio_vae_name"]
+            model_source = SOURCE_DIFFUSION
+            preset_tokens = MINIMAX_TOKENS
+
         prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
         negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
                                                 translate_glossary)
@@ -807,7 +935,8 @@ class YahwaImageToVideo:
         references = [reference_image, reference_image2, reference_image3]
         method = self._choose_method(i2v_method, i2v_method_override, clip_type,
                                      first_frame is not None, last_frame is not None,
-                                     model_source, pool, model, references)
+                                     model_source, pool, model, references,
+                                     restrict=preset_tokens)
         pool.update(self._reference_pool(method, references))
 
         positive, negative, latent, audio_latents = self._conditioning(
