@@ -16,6 +16,8 @@ TEXT_TO_VIDEO = "text_to_video (이미지 조건 없음)"
 
 # 알려진 i2v 조건부 노드 — 설치돼 있는 것만 드롭다운에 뜬다.
 KNOWN_I2V = (
+    "MiniMaxH3ImageToVideo",
+    "MiniMaxH3CombinedImageAndReferenceToVideo",
     "WanFirstLastFrameToVideo",
     "WanImageToVideo",
     "WanFunInpaintToVideo",
@@ -39,6 +41,8 @@ KNOWN_EMPTY_LATENT = (
 # diffusion_model 클래스 이름 조각 → 우선 시도할 i2v 노드.
 # 모델이 스스로 알려주는 값이라 clip_type 추측보다 훨씬 정확하다.
 ARCH_HINTS = (
+    ("minimax", ("MiniMaxH3ImageToVideo",
+                 "MiniMaxH3CombinedImageAndReferenceToVideo")),
     ("wan", ("WanFirstLastFrameToVideo", "WanImageToVideo")),
     ("hunyuanvideo", ("HunyuanImageToVideo",)),
     ("ltxv", ("LTXVImgToVideo",)),

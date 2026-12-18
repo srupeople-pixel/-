@@ -552,7 +552,7 @@ class TestUnknownArchitecture(I2VTestCase):
     """이름을 모르는 i2v 노드(MiniMax 등)도 모양만 맞으면 auto 가 써야 한다."""
 
     def add_minimax(self, mappings):
-        name = "MiniMaxH3ImageToVideo"
+        name = "FutureArchImageToVideo"
         mappings[name] = type(name, (object,), {
             "INPUT_TYPES": classmethod(lambda cls: {
                 "required": {"positive": fake_comfy.ANY, "negative": fake_comfy.ANY,
@@ -804,3 +804,26 @@ class TestUnknownNodesNeedToMatchTheArch(I2VTestCase):
         self.add_node(mappings, "SomeArchImageToVideo")
         self.run_node()  # 모델을 소켓으로 안 넣으면 아키텍처를 읽을 수 없다
         self.assertTrue(fake_comfy.called("SomeArchImageToVideo"))
+
+
+class TestMiniMaxH3(I2VTestCase):
+    """MiniMaxH3ImageToVideo 는 ComfyUI 빌트인인데 KNOWN_I2V 에 빠져 있었다."""
+
+    def test_it_is_offered_in_the_dropdown(self):
+        fake_comfy.add_minimax_h3(fake_comfy.install())
+        methods = YahwaImageToVideo.INPUT_TYPES()["required"]["i2v_method"][0]
+        self.assertIn("MiniMaxH3ImageToVideo", methods)
+
+    def test_arch_name_picks_it_over_wan(self):
+        fake_comfy.add_minimax_h3(fake_comfy.install())
+        self.run_node(model=fake_model("MiniMaxH3", 24, 3), clip_type="wan")
+        self.assertTrue(fake_comfy.called("MiniMaxH3ImageToVideo"))
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+    def test_first_and_last_frame_are_both_passed(self):
+        fake_comfy.add_minimax_h3(fake_comfy.install())
+        self.run_node(model=fake_model("MiniMaxH3", 24, 3),
+                      i2v_method="MiniMaxH3ImageToVideo", last_frame=LAST)
+        call = self.only_call("MiniMaxH3ImageToVideo")
+        self.assertIs(call["start_image"], IMAGE)
+        self.assertIs(call["end_image"], LAST)
