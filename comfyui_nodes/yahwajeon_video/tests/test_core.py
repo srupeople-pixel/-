@@ -202,3 +202,45 @@ class TestEncode(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+
+class TestInputTypesSafetyNet(unittest.TestCase):
+    """INPUT_TYPES 가 터지면 ComfyUI 에서 노드가 통째로 사라진다 — 절대 터지면 안 된다."""
+
+    def test_every_node_survives_a_broken_comfyui(self):
+        import sys
+        import types
+
+        saved = {name: sys.modules.get(name)
+                 for name in ("folder_paths", "comfy", "comfy.sd", "nodes")}
+
+        def restore():
+            for name, module in saved.items():
+                if module is None:
+                    sys.modules.pop(name, None)
+                else:
+                    sys.modules[name] = module
+        self.addCleanup(restore)
+
+        def explode(*args, **kwargs):
+            raise KeyError("이 폴더 키는 더 이상 없습니다")
+
+        folder_paths = types.ModuleType("folder_paths")
+        folder_paths.get_filename_list = explode
+        folder_paths.get_input_directory = explode
+        comfy = types.ModuleType("comfy")
+        comfy.__path__ = []
+        comfy_sd = types.ModuleType("comfy.sd")
+        comfy_sd.CLIPType = "Enum 이 아님"   # 0.49 에서 바뀌었다고 가정
+        comfy.sd = comfy_sd
+        nodes = types.ModuleType("nodes")
+        nodes.NODE_CLASS_MAPPINGS = {}
+        for name, module in (("folder_paths", folder_paths), ("comfy", comfy),
+                             ("comfy.sd", comfy_sd), ("nodes", nodes)):
+            sys.modules[name] = module
+
+        import yahwajeon_video
+        for node_name, node_cls in yahwajeon_video.NODE_CLASS_MAPPINGS.items():
+            spec = node_cls.INPUT_TYPES()
+            self.assertIsInstance(spec, dict, node_name)
+            self.assertIn("required", spec, node_name)

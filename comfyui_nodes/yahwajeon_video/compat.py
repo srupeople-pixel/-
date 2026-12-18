@@ -32,19 +32,30 @@ def _fallback_dir(name):
     return base
 
 
-def output_directory():
+def _comfy_dir(getter_name, fallback_name):
+    """ComfyUI 폴더를 묻되, 그 함수가 없거나 터지면 임시 폴더로 떨어진다."""
     fp = _folder_paths()
-    return fp.get_output_directory() if fp else _fallback_dir("output")
+    getter = getattr(fp, getter_name, None) if fp else None
+    if getter is not None:
+        try:
+            path = getter()
+            if isinstance(path, str) and path:
+                return path
+        except BaseException:
+            pass
+    return _fallback_dir(fallback_name)
+
+
+def output_directory():
+    return _comfy_dir("get_output_directory", "output")
 
 
 def temp_directory():
-    fp = _folder_paths()
-    return fp.get_temp_directory() if fp else _fallback_dir("temp")
+    return _comfy_dir("get_temp_directory", "temp")
 
 
 def input_directory():
-    fp = _folder_paths()
-    return fp.get_input_directory() if fp else _fallback_dir("input")
+    return _comfy_dir("get_input_directory", "input")
 
 
 _ILLEGAL = re.compile(r"[^\w\-. ]+", re.UNICODE)

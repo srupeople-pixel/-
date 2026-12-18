@@ -61,9 +61,15 @@ def clip_types():
     """설치된 ComfyUI 가 아는 모든 CLIP 타입 이름."""
     comfy_sd = _module("comfy.sd")
     clip_type = getattr(comfy_sd, "CLIPType", None) if comfy_sd else None
-    if clip_type is None:
-        return ["stable_diffusion"]
-    return [member.name.lower() for member in clip_type]
+    names = []
+    try:  # Enum 이 아닐 수도 있다 — 여기서 터지면 노드 전체가 안 뜬다
+        for member in clip_type or ():
+            name = getattr(member, "name", None)
+            if isinstance(name, str):
+                names.append(name.lower())
+    except BaseException:
+        names = []
+    return names or ["stable_diffusion"]
 
 
 def widget_default(definition):
