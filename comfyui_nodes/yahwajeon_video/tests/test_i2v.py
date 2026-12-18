@@ -207,6 +207,49 @@ class TestPipeline(I2VTestCase):
         self.assertTrue(fake_comfy.called("EmptyHunyuanLatentVideo"))
 
 
+class TestAutoFeasibility(I2VTestCase):
+    """auto 는 '실행 가능한' 노드만 골라야 한다."""
+
+    def test_stable_diffusion_clip_type_does_not_force_svd(self):
+        # 실제 버그: clip_type 기본값(stable_diffusion) 때문에 SVD 가 뽑혀
+        # clip_vision 이 없다고 실행이 터졌다
+        self.run_node(clip_type="stable_diffusion", clip_vision_name="none")
+        self.assertFalse(fake_comfy.called("SVD_img2vid_Conditioning"))
+        self.assertTrue(fake_comfy.called("WanImageToVideo"))
+
+    def test_svd_is_chosen_when_clip_vision_is_available(self):
+        fake_comfy.install(exclude=("WanImageToVideo", "WanFirstLastFrameToVideo",
+                                    "LTXVImgToVideo", "HunyuanImageToVideo",
+                                    "CosmosImageToVideoLatent"))
+        self.run_node(clip_vision_name="clip_vision_h.safetensors")
+        self.assertTrue(fake_comfy.called("SVD_img2vid_Conditioning"))
+
+    def test_unsatisfiable_candidates_are_skipped(self):
+        # SVD 만 설치돼 있는데 clip_vision 이 없으면 고를 수 있는 게 없다
+        fake_comfy.install(exclude=("WanImageToVideo", "WanFirstLastFrameToVideo",
+                                    "LTXVImgToVideo", "HunyuanImageToVideo",
+                                    "CosmosImageToVideoLatent"))
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(clip_vision_name="none")
+        message = str(ctx.exception)
+
+        self.assertIn("SVD_img2vid_Conditioning", message)
+        self.assertIn("clip_vision", message)      # 무엇이 없는지
+        self.assertIn("i2v_method_override", message)  # 어떻게 하라는지
+        self.assertFalse(fake_comfy.called("SVD_img2vid_Conditioning"))
+
+    def test_explicit_choice_is_still_honoured(self):
+        # 직접 고르면 실행 가능 여부와 무관하게 그대로 시도한다 (에러는 그 노드가 낸다)
+        with self.assertRaises(RuntimeError) as ctx:
+            self.run_node(i2v_method="SVD_img2vid_Conditioning", clip_vision_name="none")
+        self.assertIn("clip_vision", str(ctx.exception))
+
+    def test_hint_order_still_wins_among_runnable(self):
+        self.run_node(clip_type="ltxv")
+        self.assertTrue(fake_comfy.called("LTXVImgToVideo"))
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))
+
+
 class TestOptionalParts(I2VTestCase):
     def test_lora_skipped_by_default(self):
         self.run_node()

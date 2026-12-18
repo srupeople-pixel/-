@@ -102,6 +102,12 @@ def build_nodes():
          "start_image": ANY, "end_image": ANY},
         return_types=("CONDITIONING", "CONDITIONING", "LATENT"),
         outputs=lambda kw: ("COND:flf_pos", "COND:flf_neg", "LATENT:flf"))
+    mappings["LTXVImgToVideo"] = _make_node(
+        "LTXVImgToVideo",
+        {"positive": ANY, "negative": ANY, "vae": ANY, "image": ANY,
+         "width": INT, "height": INT, "length": INT, "batch_size": INT},
+        return_types=("CONDITIONING", "CONDITIONING", "LATENT"),
+        outputs=lambda kw: ("COND:ltx_pos", "COND:ltx_neg", "LATENT:ltx"))
     mappings["HunyuanImageToVideo"] = _make_node(
         "HunyuanImageToVideo",
         {"positive": ANY, "vae": ANY, "width": INT, "height": INT,

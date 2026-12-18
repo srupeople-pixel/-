@@ -125,3 +125,18 @@ def scheduler_names():
     comfy_samplers = _module("comfy.samplers")
     ksampler = getattr(comfy_samplers, "KSampler", None) if comfy_samplers else None
     return list(getattr(ksampler, "SCHEDULERS", [])) or ["normal"]
+
+
+def missing_inputs(node_name, pool):
+    """그 노드를 pool 로 호출할 때 채울 수 없는 필수 입력 이름들."""
+    node_cls = get_node(node_name)
+    if node_cls is None:
+        return ["(노드 없음)"]
+    required = (node_cls.INPUT_TYPES() or {}).get("required", {}) or {}
+    missing = []
+    for name, definition in required.items():
+        if pool.get(name) is not None:
+            continue
+        if widget_default(definition) is None:
+            missing.append(name)
+    return missing

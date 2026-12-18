@@ -43,7 +43,6 @@ AUTO_HINTS = (
     ("ltxv", ("LTXVImgToVideo",)),
     ("cosmos", ("CosmosImageToVideoLatent",)),
     ("stable_video", ("SVD_img2vid_Conditioning",)),
-    ("stable_diffusion", ("SVD_img2vid_Conditioning",)),
 )
 
 WEIGHT_DTYPES = ("default", "fp8_e4m3fn", "fp8_e4m3fn_fast", "fp8_e5m2")
@@ -293,7 +292,8 @@ class YahwaImageToVideo:
         return out[0]
 
     def _choose_method(self, i2v_method, override, clip_type, has_image, has_last_frame,
-                       model_source=SOURCE_DIFFUSION):
+                       model_source=SOURCE_DIFFUSION, pool=None):
+        """auto 는 '설치돼 있고, 지금 가진 입력으로 실제 실행 가능한' 노드를 고른다."""
         if override:
             return override.strip()
         if i2v_method == TEXT_TO_VIDEO or not has_image:
@@ -308,19 +308,29 @@ class YahwaImageToVideo:
         if model_source == SOURCE_CHECKPOINT_SVD and "SVD_img2vid_Conditioning" in installed:
             return "SVD_img2vid_Conditioning"
 
+        ordered = []
         for hint, candidates in AUTO_HINTS:
             if hint in (clip_type or "").lower():
-                for name in candidates:
-                    if name in installed:
-                        # 끝 프레임이 없으면 first/last 전용 노드는 건너뛴다
-                        if "FirstLastFrame" in name and not has_last_frame:
-                            continue
-                        return name
-        for name in installed:
+                ordered.extend(name for name in candidates if name in installed)
+        ordered.extend(name for name in installed if name not in ordered)
+
+        blocked = []
+        for name in ordered:
+            # 끝 프레임이 없으면 first/last 전용 노드는 건너뛴다
             if "FirstLastFrame" in name and not has_last_frame:
                 continue
+            missing = builtin.missing_inputs(name, pool or {})
+            if missing:
+                blocked.append("%s (%s 없음)" % (name, ", ".join(missing)))
+                continue
             return name
-        return installed[0]
+
+        raise RuntimeError(
+            "지금 입력으로 실행할 수 있는 i2v 노드를 찾지 못했습니다.\n"
+            "후보: %s\n"
+            "clip_type 을 모델에 맞게 바꾸거나, i2v_method 에서 직접 고르거나, "
+            "전용 노드가 있으면 i2v_method_override 에 그 이름을 적으세요."
+            % ("; ".join(blocked) if blocked else "설치된 i2v 노드 없음"))
 
     def _empty_latent(self, pool):
         for name in builtin.available(KNOWN_EMPTY_LATENT):
@@ -395,10 +405,6 @@ class YahwaImageToVideo:
         clip_vision = clip_vision or ckpt_clip_vision or self._load_clip_vision(clip_vision_name)
         clip_vision_output = self._encode_vision(clip_vision, first_frame)
 
-        method = self._choose_method(i2v_method, i2v_method_override, clip_type,
-                                     first_frame is not None, last_frame is not None,
-                                     model_source)
-
         # i2v 노드마다 입력 이름이 달라서, 쓸 만한 값을 전부 올려 두고
         # builtin.call_node 가 해당 노드가 선언한 것만 골라 쓰게 한다.
         pool = {
@@ -421,6 +427,10 @@ class YahwaImageToVideo:
         }
         if last_frame is not None:
             pool["clip_vision_end_image"] = self._encode_vision(clip_vision, last_frame)
+
+        method = self._choose_method(i2v_method, i2v_method_override, clip_type,
+                                     first_frame is not None, last_frame is not None,
+                                     model_source, pool)
 
         positive, negative, latent = self._conditioning(method, pool, positive, negative)
 
