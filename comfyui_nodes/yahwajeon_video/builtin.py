@@ -151,6 +151,50 @@ def normalize_result(result):
     return (result,)
 
 
+def _squash(text):
+    return "".join(char for char in str(text).lower() if char.isalnum())
+
+
+def resolve_node_name(name, preferred=()):
+    """사람이 적은 이름을 실제 노드 이름으로. 하나로 안 좁혀지면 None.
+
+    'MiniMaxH3ImageToVideo' 를 'MiniMax H3' 나 'minimaxh3imagetovideo' 로 적어도
+    찾아 준다. 'MiniMax H3' 처럼 여러 노드에 걸리면 고르게 둬야 하므로 None.
+    """
+    if not name:
+        return None
+    if get_node(name) is not None:
+        return name
+    target = _squash(name)
+    if not target:
+        return None
+
+    names = list(node_mappings())
+    exact = [found for found in names if _squash(found) == target]
+    if len(exact) == 1:
+        return exact[0]
+
+    partial = [found for found in names if target in _squash(found)]
+    in_preferred = [found for found in partial if found in preferred]
+    if len(in_preferred) == 1:
+        return in_preferred[0]
+    if len(partial) == 1:
+        return partial[0]
+    return None
+
+
+def near_node_names(name, preferred=()):
+    """이름이 비슷한 설치된 노드들 (오타 안내용)."""
+    target = _squash(name)
+    if not target:
+        return []
+    names = list(node_mappings())
+    near = [found for found in names
+            if target in _squash(found) or _squash(found) in target]
+    ordered = [found for found in preferred if found in near]
+    return ordered + [found for found in near if found not in ordered]
+
+
 def missing_node_message(node_name, purpose="", alternatives=()):
     """설치 안 된 노드를 불렀을 때 — 버전과 대안을 같이 알려 준다."""
     lines = ["ComfyUI 노드 '%s' 를 찾을 수 없습니다%s."
@@ -158,11 +202,14 @@ def missing_node_message(node_name, purpose="", alternatives=()):
     version = comfyui_version()
     if version:
         lines.append("  지금 설치된 ComfyUI 버전: %s" % version)
+    near = near_node_names(node_name, alternatives)
+    if near:
+        lines.append("  혹시 이것들 중 하나인가요: %s" % ", ".join(near[:5]))
     installed = [name for name in alternatives if get_node(name)]
     if installed:
         lines.append("  지금 쓸 수 있는 것: %s" % ", ".join(installed))
-    lines.append("  ComfyUI 를 최신 버전으로 업데이트하거나, 그 노드가 든 노드 팩을 "
-                 "설치하거나, 위 목록에서 고르세요.")
+    lines.append("  i2v_method 드롭다운에서 고르는 쪽이 확실합니다. 목록에 없으면 "
+                 "ComfyUI 를 업데이트하거나 그 노드가 든 노드 팩을 설치하세요.")
     return "\n".join(lines)
 
 

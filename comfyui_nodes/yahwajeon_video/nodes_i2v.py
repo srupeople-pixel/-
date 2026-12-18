@@ -354,15 +354,27 @@ class YahwaImageToVideo:
         return (models[0] if models else model), (clips[0] if clips else clip)
 
     @staticmethod
-    def _require_method_installed(i2v_method, override):
-        """직접 고른 i2v 노드가 설치돼 있는지 먼저 확인한다."""
-        name = (override or "").strip()
-        tail = " — i2v_method_override" if name else ""
-        if not name and i2v_method not in (AUTO, TEXT_TO_VIDEO):
-            name = i2v_method
-        if name and builtin.get_node(name) is None:
+    def _resolve_override(override):
+        """손으로 적은 노드 이름을 실제 이름으로. 띄어쓰기·대소문자는 봐준다."""
+        name = override.strip()
+        resolved = builtin.resolve_node_name(name, KNOWN_I2V)
+        if resolved is None:
             raise RuntimeError(builtin.missing_node_message(
-                name, "이미지 조건부(i2v)" + tail, KNOWN_I2V))
+                name, "이미지 조건부(i2v) — i2v_method_override", KNOWN_I2V))
+        if resolved != name:
+            print("[야화전] i2v_method_override '%s' 를 '%s' 로 읽었습니다."
+                  % (name, resolved))
+        return resolved
+
+    @classmethod
+    def _require_method_installed(cls, i2v_method, override):
+        """고른 i2v 노드가 설치돼 있는지 모델 로드 전에 확인한다."""
+        if (override or "").strip():
+            cls._resolve_override(override)
+            return
+        if i2v_method not in (AUTO, TEXT_TO_VIDEO) and builtin.get_node(i2v_method) is None:
+            raise RuntimeError(builtin.missing_node_message(
+                i2v_method, "이미지 조건부(i2v)", KNOWN_I2V))
 
     def _decode_audio(self, audio_latents, audio_vae, audio_vae_name):
         """i2v 노드가 오디오 latent 를 같이 줬으면 오디오 VAE 로 디코딩한다.
@@ -413,11 +425,7 @@ class YahwaImageToVideo:
                        references=()):
         """auto 는 '설치돼 있고, 지금 가진 입력으로 실제 실행 가능한' 노드를 고른다."""
         if override:
-            name = override.strip()
-            if builtin.get_node(name) is None:
-                raise RuntimeError(builtin.missing_node_message(
-                    name, "이미지 조건부(i2v) — i2v_method_override", KNOWN_I2V))
-            return name
+            return self._resolve_override(override)
         if i2v_method == TEXT_TO_VIDEO or not has_image:
             return TEXT_TO_VIDEO
         if i2v_method != AUTO:
@@ -464,6 +472,10 @@ class YahwaImageToVideo:
             if missing:
                 blocked.append("%s (%s 없음)" % (name, ", ".join(missing)))
                 continue
+            if blocked:
+                # 왜 앞 후보를 건너뛰었는지 안 보이면 엉뚱한 노드가 뽑힌 이유를 알 수 없다
+                print("[야화전] auto 가 '%s' 를 골랐습니다. 건너뛴 후보: %s"
+                      % (name, "; ".join(blocked)))
             return name
 
         raise RuntimeError(
@@ -765,6 +777,14 @@ class YahwaImageToVideo:
             "positive": positive,
             "negative": negative,
             "vae": vae,
+            # 어떤 i2v 노드는 인코딩된 conditioning 대신 clip 과 프롬프트를 직접 받는다
+            # (MiniMaxH3ImageToVideo 는 영상·오디오 조건을 한 번에 만들어야 해서 그렇다)
+            "clip": clip,
+            "prompt": prompt,
+            "text": prompt,
+            "positive_prompt": prompt,
+            "negative_prompt": negative_prompt,
+            "negative_text": negative_prompt,
             "width": width,
             "height": height,
             "length": length,

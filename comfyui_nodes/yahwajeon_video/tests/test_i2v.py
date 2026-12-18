@@ -1038,3 +1038,24 @@ class TestMissingNodeMessage(I2VTestCase):
         with self.assertRaises(RuntimeError) as ctx:
             self.run_node(i2v_method_override="NotInstalled")
         self.assertIn("0.3.99", str(ctx.exception))
+
+
+class TestClipTakingI2VNodes(I2VTestCase):
+    """어떤 i2v 노드는 conditioning 대신 clip 과 프롬프트를 직접 받는다."""
+
+    def setUp(self):
+        super().setUp()
+        fake_comfy.add_minimax_h3(self.mappings)
+
+    def test_clip_and_prompt_are_passed_through(self):
+        # 실제 버그: pool 에 clip 이 없어서 "필요한 입력 clip 을 채울 수 없습니다" 로
+        # 터졌고, auto 는 이 노드를 건너뛰고 엉뚱한 Wan 노드를 골랐다
+        self.run_node(i2v_method="MiniMaxH3ImageToVideo", prompt="고양이가 걷는다")
+        call = self.only_call("MiniMaxH3ImageToVideo")
+        self.assertEqual(call["clip"], "CLIPLoader:CLIP")
+        self.assertEqual(call["prompt"], "고양이가 걷는다")
+
+    def test_auto_no_longer_skips_it(self):
+        self.run_node(model=fake_model("MiniMaxH3Model", 32, 3))
+        self.assertTrue(fake_comfy.called("MiniMaxH3ImageToVideo"))
+        self.assertFalse(fake_comfy.called("WanImageToVideo"))

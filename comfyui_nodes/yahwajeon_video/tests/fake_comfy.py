@@ -209,7 +209,8 @@ def add_minimax_h3(mappings):
     """ComfyUI 빌트인 MiniMax H3 i2v 노드 (영상+오디오 latent 를 한 번에 만든다)."""
     mappings["MiniMaxH3ImageToVideo"] = _make_node(
         "MiniMaxH3ImageToVideo",
-        {"positive": ANY, "negative": ANY, "vae": ANY,
+        # 실제 노드는 conditioning 이 아니라 clip 과 프롬프트를 직접 받는다
+        {"clip": ANY, "prompt": ("STRING", {"default": ""}), "vae": ANY,
          "width": INT, "height": INT, "length": INT, "batch_size": INT},
         {"start_image": ANY, "end_image": ANY},
         return_types=("CONDITIONING", "CONDITIONING", "LATENT"),
