@@ -263,14 +263,36 @@ def _origin(exc):
 _MISMATCH_WORDS = ("unpack", "shape", "size", "dimension", "channel",
                    "mat1", "mat2", "broadcast")
 
+_WRONG_FOLDER = ("  힌트: 고른 파일이 %s 가 아닙니다. 다른 종류의 파일을 "
+                 "models\\%s 폴더에 넣으면 드롭다운에는 뜨지만 불러올 때 터집니다.\n"
+                 "  그 파일을 제자리로 옮기고(LoRA → models\\loras, "
+                 "통합 모델 → models\\checkpoints, 확산 모델 → models\\diffusion_models), "
+                 "%s 에서 진짜 %s 파일을 고르세요.")
+
+# (메시지 조각들, 힌트) — 먼저 맞는 것 하나만 붙인다.
+_HINT_RULES = (
+    (("vae is invalid",), _WRONG_FOLDER % ("VAE", "vae", "vae_name", "VAE")),
+    (("clip input is invalid", "clip is invalid"),
+     _WRONG_FOLDER % ("텍스트 인코더", "text_encoders", "clip_name", "텍스트 인코더")),
+    (("could not detect model type", "unexpected architecture",
+      "unable to detect model type"),
+     "  힌트: 이 파일의 모델 종류를 ComfyUI 가 알아보지 못했습니다. 확산 모델이 "
+     "아니거나(VAE·LoRA·텍스트 인코더를 넣은 경우) ComfyUI 가 모르는 아키텍처입니다. "
+     "파일 종류를 확인하고, 맞다면 ComfyUI 를 업데이트하거나 그 모델 전용 노드 팩을 "
+     "설치하세요."),
+    (_MISMATCH_WORDS,
+     "  힌트: 모델 아키텍처와 이 노드가 서로 맞지 않을 때 이런 모양(shape) 오류가 "
+     "납니다. 모델 전용 i2v 노드가 있으면 i2v_method_override 에 그 이름을 적고, "
+     "VAE 와 텍스트 인코더도 같은 모델용인지 확인하세요."),
+)
+
 
 def _mismatch_hint(text):
     lowered = text.lower()
-    if not any(word in lowered for word in _MISMATCH_WORDS):
-        return ""
-    return ("\n  힌트: 모델 아키텍처와 이 노드가 서로 맞지 않을 때 이런 모양(shape) 오류가 "
-            "납니다. 모델 전용 i2v 노드가 있으면 i2v_method_override 에 그 이름을 적고, "
-            "VAE 와 텍스트 인코더도 같은 모델용인지 확인하세요.")
+    for fragments, hint in _HINT_RULES:
+        if any(fragment in lowered for fragment in fragments):
+            return "\n" + hint
+    return ""
 
 
 def call_failure(node_name, purpose, kwargs, exc):

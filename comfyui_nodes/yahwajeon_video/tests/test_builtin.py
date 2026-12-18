@@ -259,3 +259,47 @@ class TestDiscoverI2VNodes(unittest.TestCase):
         self.mappings["BrokenNode"] = type("BrokenNode", (object,), {
             "INPUT_TYPES": classmethod(explode), "RETURN_TYPES": ("LATENT",)})
         self.assertNotIn("BrokenNode", builtin.discover_i2v_nodes())
+
+
+class TestWrongFileTypeHints(unittest.TestCase):
+    """엉뚱한 폴더에 든 파일을 골랐을 때 무엇을 어디로 옮기라고 알려줘야 한다."""
+
+    def setUp(self):
+        self.mappings = fake_comfy.install()
+        self.addCleanup(fake_comfy.uninstall)
+
+    def test_lora_selected_as_vae(self):
+        # 실제 버그: LoRA 인 DWD_Ultraframe.safetensors 가 models\vae 에 있어서
+        # vae_name 드롭다운에 떴고, 불러오다 "VAE is invalid: None" 로 터졌다
+        node = self.mappings["VAELoader"]
+
+        def run(self, **kwargs):
+            raise RuntimeError("ERROR: VAE is invalid: None\n\n"
+                               "If the VAE is from a checkpoint loader node ...")
+
+        node.run = run
+        with self.assertRaises(RuntimeError) as caught:
+            builtin.call_node("VAELoader", {"vae_name": "DWD_Ultraframe.safetensors"},
+                              "VAE 로드")
+        message = str(caught.exception)
+        self.assertIn("DWD_Ultraframe.safetensors", message)
+        self.assertIn("VAE 가 아닙니다", message)
+        self.assertIn("models\\loras", message)
+        self.assertNotIn("모양(shape) 오류", message)  # 엉뚱한 힌트가 붙으면 안 된다
+
+    def test_wrong_file_as_text_encoder(self):
+        self.assertIn("텍스트 인코더 가 아닙니다",
+                      builtin._mismatch_hint("ERROR: clip input is invalid: None"))
+
+    def test_unrecognised_model_file(self):
+        hint = builtin._mismatch_hint("ERROR: Could not detect model type of: foo.safetensors")
+        self.assertIn("알아보지 못했습니다", hint)
+
+    def test_only_one_hint_is_attached(self):
+        # "VAE is invalid" 와 "size" 가 같이 있어도 VAE 힌트 하나만
+        hint = builtin._mismatch_hint("ERROR: VAE is invalid: None (size mismatch)")
+        self.assertIn("VAE 가 아닙니다", hint)
+        self.assertNotIn("모양(shape) 오류", hint)
+
+    def test_plain_errors_get_no_hint(self):
+        self.assertEqual(builtin._mismatch_hint("파일을 찾을 수 없습니다"), "")
