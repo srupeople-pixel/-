@@ -122,12 +122,13 @@ class TestLengthAndSize(I2VTestCase):
 
 class TestPipeline(I2VTestCase):
     def test_wan_image_to_video_end_to_end(self):
-        video, frames, latent, generated = self.run_node()
+        video, frames, latent, generated, audio = self.run_node()
 
         self.assertIsNone(video)  # 가짜 환경엔 VIDEO API 가 없다 → None 으로 안전하게
         self.assertEqual(frames, "IMAGE:decoded")
         self.assertEqual(latent, "LATENT:sampled")
         self.assertEqual(generated, "IMAGE:decoded")  # 그림 단계를 안 쓰면 프레임 그대로
+        self.assertIsNone(audio)  # WAN 은 오디오를 만들지 않는다
 
         self.assertEqual(self.only_call("UNETLoader")["unet_name"], "wan2.1_i2v_14B.safetensors")
         self.assertEqual(self.only_call("VAELoader")["vae_name"], "wan_2.1_vae.safetensors")
@@ -738,25 +739,26 @@ def fake_vae(channels, dimensions, downscale=8):
 class TestVaeMatchesModel(I2VTestCase):
     """VAE 가 모델과 다르면 무거운 인코딩을 시작하기 전에 멈춰야 한다."""
 
-    def test_channel_mismatch_stops_before_anything_runs(self):
-        # 실제 버그: 모델은 16채널인데 VAE 가 24채널짜리라, 어떤 i2v 노드를 골라도
-        # "expanded size of the tensor (84) must match the existing size (42)" 로 터졌다
+    def test_channel_mismatch_only_warns(self):
+        # 영상+오디오를 함께 만드는 모델은 채널 수가 다른 게 정상이다
+        # (MiniMax H3: 모델 선언 32채널, 영상 VAE 24채널) — 막으면 안 된다
+        self.run_node(model=fake_model("MiniMaxH3Model", 32, 3),
+                      vae=fake_vae(24, 3, downscale=16))
+        self.assertTrue(fake_comfy.called("WanImageToVideo"))
+        self.assertTrue(fake_comfy.called("KSampler"))
+
+    def test_dimension_mismatch_stops_before_anything_runs(self):
+        # 이미지 VAE 를 영상 모델에 물리면 어떤 i2v 노드를 골라도 터진다
         with self.assertRaises(RuntimeError) as ctx:
-            self.run_node(model=fake_model("WanModel", 16, 3),
-                          vae=fake_vae(24, 3, downscale=16))
+            self.run_node(model=fake_model("WanModel", 16, 3), vae=fake_vae(16, 2))
         message = str(ctx.exception)
         self.assertIn("VAE 가 모델과 맞지 않습니다", message)
-        self.assertIn("모델은 16채널, 이 VAE 는 24채널", message)
-        self.assertIn("1/16", message)
+        self.assertIn("latent 차원 수", message)
+        self.assertIn("이미지", message)
         self.assertIn("vae_name", message)
         self.assertFalse(fake_comfy.called("CLIPTextEncode"),
                          "VAE 가 틀렸는데 인코딩을 시작하면 안 된다")
         self.assertFalse(fake_comfy.called("WanImageToVideo"))
-
-    def test_dimension_mismatch_is_reported(self):
-        with self.assertRaises(RuntimeError) as ctx:
-            self.run_node(model=fake_model("WanModel", 16, 3), vae=fake_vae(16, 2))
-        self.assertIn("latent 차원 수", str(ctx.exception))
 
     def test_matching_vae_goes_through(self):
         self.run_node(model=fake_model("WanModel", 16, 3), vae=fake_vae(16, 3))
@@ -905,7 +907,7 @@ class TestImageStage(I2VTestCase):
         self.assertFalse(fake_comfy.called("EmptyMossImageLatent"))
 
     def test_generated_image_becomes_the_first_frame(self):
-        video, frames, latent, generated = self.run_node(
+        _, _, _, generated, _ = self.run_node(
             first_frame=None, width=672, height=512, **MOSS_ARGS)
         self.assertEqual(generated, "IMAGE:decoded")
         self.assertEqual(self.only_call("WanImageToVideo")["start_image"], "IMAGE:decoded")
@@ -965,3 +967,42 @@ class TestImageStage(I2VTestCase):
         texts = [call["text"] for call in fake_comfy.calls_of("CLIPTextEncode")]
         self.assertIn("a dog portrait", texts)
         self.assertIn("a cat", texts)
+
+
+class TestAudioStage(I2VTestCase):
+    """MiniMax H3 류는 영상·오디오 latent 를 따로 내놓고 VAE 도 따로 쓴다."""
+
+    def setUp(self):
+        super().setUp()
+        fake_comfy.add_av_nodes(self.mappings)
+
+    def run_av(self, **overrides):
+        return self.run_node(i2v_method="AVImageToVideo", **overrides)
+
+    def test_video_latent_is_the_one_that_gets_sampled(self):
+        self.run_av()
+        self.assertEqual(self.only_call("KSampler")["latent_image"], "LATENT:av_video")
+
+    def test_audio_is_decoded_with_its_own_vae(self):
+        _, _, _, _, audio = self.run_av(audio_vae_name="wan_2.1_vae.safetensors")
+        self.assertEqual(audio, "AUDIO:decoded")
+        vaes = [call["vae_name"] for call in fake_comfy.calls_of("VAELoader")]
+        self.assertIn("wan_2.1_vae.safetensors", vaes)
+        self.assertEqual(self.only_call("VAEDecodeAudio")["samples"], "LATENT:av_audio")
+
+    def test_audio_vae_socket_is_used_when_connected(self):
+        _, _, _, _, audio = self.run_av(audio_vae="VAE:audio_socket")
+        self.assertEqual(audio, "AUDIO:decoded")
+        self.assertEqual(self.only_call("VAEDecodeAudio")["vae"], "VAE:audio_socket")
+
+    def test_without_an_audio_vae_the_video_still_comes_out(self):
+        _, frames, _, _, audio = self.run_av()
+        self.assertEqual(frames, "IMAGE:decoded")
+        self.assertIsNone(audio)
+        self.assertFalse(fake_comfy.called("VAEDecodeAudio"))
+
+    def test_video_only_nodes_produce_no_audio(self):
+        _, _, _, _, audio = self.run_node(i2v_method="WanImageToVideo",
+                                          audio_vae_name="wan_2.1_vae.safetensors")
+        self.assertIsNone(audio)
+        self.assertFalse(fake_comfy.called("VAEDecodeAudio"))

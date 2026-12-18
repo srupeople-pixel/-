@@ -205,6 +205,10 @@ class YahwaImageToVideo:
                     "default": TARGET_FIRST_FRAME,
                     "tooltip": "만든 그림을 첫 프레임으로 쓸지(FL2VA), "
                                "참조로 쓸지(Ref2VA)"}),
+                "audio_vae_name": ([NONE] + builtin.model_list("vae"), {
+                    "tooltip": "영상+오디오를 함께 만드는 모델용 (MiniMax H3 는 "
+                               "minimax_h3_audio_vae_fp32). 비우면 오디오를 건너뛴다"}),
+                "audio_vae": ("VAE", {"tooltip": "오디오 VAE 소켓 입력"}),
                 "image_model": ("MODEL", {"tooltip": "외부 로더를 쓸 때. image_unet_name 대신"}),
                 "image_clip": ("CLIP",),
                 "image_vae": ("VAE",),
@@ -238,8 +242,8 @@ class YahwaImageToVideo:
             },
         }
 
-    RETURN_TYPES = ("VIDEO", "IMAGE", "LATENT", "IMAGE")
-    RETURN_NAMES = ("VIDEO", "frames", "latent", "generated_image")
+    RETURN_TYPES = ("VIDEO", "IMAGE", "LATENT", "IMAGE", "AUDIO")
+    RETURN_NAMES = ("VIDEO", "frames", "latent", "generated_image", "audio")
     FUNCTION = "generate"
     CATEGORY = CATEGORY
 
@@ -348,6 +352,31 @@ class YahwaImageToVideo:
         clips = builtin.outputs_by_type(node_cls, out, "CLIP",
                                         1 if clip is not None else None)
         return (models[0] if models else model), (clips[0] if clips else clip)
+
+    def _decode_audio(self, audio_latents, audio_vae, audio_vae_name):
+        """i2v 노드가 오디오 latent 를 같이 줬으면 오디오 VAE 로 디코딩한다.
+
+        MiniMax H3 처럼 영상과 오디오를 한 번에 만드는 모델은 LATENT 를 두 개
+        내놓고, 각각 전용 VAE 로 따로 디코딩해야 한다.
+        """
+        if not audio_latents:
+            return None
+
+        vae = audio_vae
+        if vae is None:
+            if not audio_vae_name or audio_vae_name == NONE or _is_empty_marker(audio_vae_name):
+                print("[야화전] 참고: 오디오 latent 가 나왔지만 audio_vae_name 이 비어 "
+                      "있어 오디오를 건너뜁니다. MiniMax H3 라면 "
+                      "minimax_h3_audio_vae_fp32 를 고르세요.")
+                return None
+            vae = self._load_vae(audio_vae_name)
+
+        node_name = ("VAEDecodeAudio" if builtin.get_node("VAEDecodeAudio")
+                     else "VAEDecode")
+        node_cls, out = builtin.call_node(
+            node_name, {"samples": audio_latents[0], "vae": vae}, "오디오 VAE 디코딩")
+        audios = builtin.outputs_by_type(node_cls, out, "AUDIO", 0)
+        return audios[0] if audios else None
 
     def _encode_text(self, clip, text):
         _, out = builtin.call_node("CLIPTextEncode", {"clip": clip, "text": text}, "프롬프트 인코딩")
@@ -517,19 +546,23 @@ class YahwaImageToVideo:
         arch, channels, dimensions = builtin.model_info(model)
         vae_channels, vae_dimensions, downscale = builtin.vae_info(vae)
 
-        problems = []
+        # 채널 수는 막지 않는다 — 영상+오디오를 함께 만드는 모델은 VAE 채널이
+        # 모델 선언과 다른 게 정상이다 (MiniMax H3: 영상 24채널, 오디오 32채널).
         if channels is not None and vae_channels is not None and channels != vae_channels:
-            problems.append("latent 채널 수 — 모델은 %d채널, 이 VAE 는 %d채널"
-                            % (channels, vae_channels))
-        if dimensions is not None and vae_dimensions is not None and dimensions != vae_dimensions:
-            problems.append("latent 차원 수 — 모델은 %d, 이 VAE 는 %d"
-                            % (dimensions, vae_dimensions))
-        if not problems:
+            print("[야화전] 참고: 모델(%s)은 latent %d채널로 선언돼 있는데 고른 VAE 는 "
+                  "%d채널입니다. 영상+오디오를 함께 만드는 모델이면 정상이니 그대로 "
+                  "진행합니다. 모양 오류가 나면 vae_name 을 확인하세요."
+                  % (arch or "?", channels, vae_channels))
+
+        # 차원 수가 다르면 확실한 불일치다 (이미지 VAE ↔ 영상 모델)
+        if dimensions is None or vae_dimensions is None or dimensions == vae_dimensions:
             return
 
         lines = ["VAE 가 모델과 맞지 않습니다. 이 조합으로는 어떤 i2v 노드를 골라도 "
                  "전부 모양(shape) 오류로 터집니다."]
-        lines.extend("  " + problem for problem in problems)
+        lines.append("  latent 차원 수 — 모델은 %d(%s), 이 VAE 는 %d(%s)"
+                     % (dimensions, "이미지" if dimensions < 3 else "영상",
+                        vae_dimensions, "이미지" if vae_dimensions < 3 else "영상"))
         lines.append("  모델: %s" % self._model_label(arch, dimensions))
         if downscale:
             lines.append("  이 VAE 의 공간 압축비: 1/%s" % (int(downscale)
@@ -624,7 +657,7 @@ class YahwaImageToVideo:
                 raise RuntimeError(
                     "텍스트 인코더가 없어 text_to_video 를 쓸 수 없습니다. "
                     "first_frame 을 연결하거나 override_clip 을 켜세요.")
-            return positive, negative, self._empty_latent(pool)
+            return positive, negative, self._empty_latent(pool), []
 
         node_cls, out = builtin.call_node(method, pool, "이미지 조건부(i2v)")
         conds = builtin.outputs_by_type(node_cls, out, "CONDITIONING")
@@ -641,7 +674,8 @@ class YahwaImageToVideo:
                 "텍스트 인코더가 없어 '%s' 만으로는 conditioning 을 만들 수 없습니다. "
                 "override_clip 을 켜서 clip_name 을 쓰거나, SVD 체크포인트라면 "
                 "i2v_method 를 SVD_img2vid_Conditioning 으로 두세요." % method)
-        return positive, negative, latents[0]
+        # 영상+오디오 모델은 LATENT 를 두 개 준다 (영상 24채널 / 오디오 32채널)
+        return positive, negative, latents[0], latents[1:]
 
     # ---- 실행 -----------------------------------------------------------
 
@@ -659,7 +693,8 @@ class YahwaImageToVideo:
                  image_unet_name=NONE, image_clip_name=NONE, image_clip_type=None,
                  image_vae_name=NONE, image_prompt="", image_steps=25, image_cfg=3.0,
                  image_target=TARGET_FIRST_FRAME,
-                 image_model=None, image_clip=None, image_vae=None):
+                 image_model=None, image_clip=None, image_vae=None,
+                 audio_vae_name=NONE, audio_vae=None):
 
         prompt = self._maybe_translate(prompt, translate_prompt, translate_glossary)
         negative_prompt = self._maybe_translate(negative_prompt, translate_prompt,
@@ -732,7 +767,8 @@ class YahwaImageToVideo:
                                      model_source, pool, model, references)
         pool.update(self._reference_pool(method, references))
 
-        positive, negative, latent = self._conditioning(method, pool, positive, negative)
+        positive, negative, latent, audio_latents = self._conditioning(
+            method, pool, positive, negative)
         self._check_latent_matches_model(model, latent, method)
 
         _, out = builtin.call_node(
@@ -747,8 +783,10 @@ class YahwaImageToVideo:
         _, out = builtin.call_node("VAEDecode", {"samples": sampled, "vae": vae}, "VAE 디코딩")
         frames = out[0]
 
+        audio = self._decode_audio(audio_latents, audio_vae, audio_vae_name)
+
         return (compat.make_video(frames, fps), frames, sampled,
-                generated if generated is not None else frames)
+                generated if generated is not None else frames, audio)
 
     @staticmethod
     def _maybe_translate(text, provider, glossary):

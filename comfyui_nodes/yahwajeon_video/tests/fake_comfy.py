@@ -241,3 +241,19 @@ def add_moss(mappings):
         return_types=("LATENT",),
         outputs=lambda kw: ("LATENT:moss_empty",))
     return mappings
+
+
+def add_av_nodes(mappings):
+    """영상+오디오를 한 번에 만드는 모델용: LATENT 두 개 + 오디오 디코더."""
+    mappings["AVImageToVideo"] = _make_node(
+        "AVImageToVideo",
+        {"positive": ANY, "negative": ANY, "vae": ANY,
+         "width": INT, "height": INT, "length": INT, "batch_size": INT},
+        {"start_image": ANY},
+        return_types=("CONDITIONING", "CONDITIONING", "LATENT", "LATENT"),
+        outputs=lambda kw: ("COND:av_pos", "COND:av_neg",
+                            "LATENT:av_video", "LATENT:av_audio"))
+    mappings["VAEDecodeAudio"] = _make_node(
+        "VAEDecodeAudio", {"samples": ANY, "vae": ANY}, return_types=("AUDIO",),
+        outputs=lambda kw: ("AUDIO:decoded",))
+    return mappings
